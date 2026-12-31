@@ -1,5 +1,7 @@
 // Core data + money logic. No React in here, so it is easy to test or reuse.
 
+import { getLang, t } from "./i18n.js";
+
 export const STORAGE_KEY = "simple-money.v1";
 
 export const CURRENCIES = [
@@ -13,27 +15,37 @@ export const CURRENCIES = [
 
 // Keyword lists drive the "type anything" quick add. First match wins.
 export const CATEGORIES = [
-  { id: "food", name: "Food & Dining", words: "lunch dinner breakfast food restaurant coffee tea cafe snack snacks pizza burger biryani kacchi foodpanda eat eating meal chicken fuchka juice dessert cake" },
-  { id: "groceries", name: "Groceries", words: "grocery groceries bazar bazaar vegetables veg rice fish meat milk egg eggs fruit fruits supermarket shwapno chaldal oil onion sugar" },
-  { id: "transport", name: "Transport", words: "uber pathao rickshaw cng bus taxi fuel petrol octane diesel train metro fare ride bike parking toll obhai flight car" },
-  { id: "bills", name: "Bills", words: "electricity electric bill bills internet wifi phone mobile recharge gas water flexiload utility utilities netbill" },
-  { id: "home", name: "Rent & Home", words: "rent maid house home furniture repair cleaning landlord" },
-  { id: "shopping", name: "Shopping", words: "clothes shirt tshirt pants shoes dress daraz amazon shopping bag watch gadget headphones panjabi saree" },
-  { id: "health", name: "Health", words: "medicine medicines doctor pharmacy hospital clinic gym checkup dentist medical test" },
-  { id: "fun", name: "Fun & Travel", words: "movie cinema netflix spotify game games concert subscription youtube party outing trip travel hotel tour" },
-  { id: "education", name: "Education", words: "book books course tuition school college university class exam fee fees udemy stationery" },
-  { id: "family", name: "Family & Gifts", words: "gift gifts family mom dad mother father donation charity zakat wedding eid sadaqah" },
+  { id: "food", name: "Food & Dining", words: "lunch dinner breakfast food restaurant coffee tea cafe snack snacks pizza burger biryani kacchi foodpanda eat eating meal chicken fuchka juice dessert cake খাবার নাস্তা দুপুরের রাতের সকালের চা কফি বিরিয়ানি কাচ্চি রেস্টুরেন্ট ফুচকা সিঙ্গারা পিজ্জা বার্গার মিষ্টি khabar nasta cha singara mishti" },
+  { id: "groceries", name: "Groceries", words: "grocery groceries bazar bazaar vegetables veg rice fish meat milk egg eggs fruit fruits supermarket shwapno chaldal oil onion sugar bread butter biscuit cheese noodles soap shampoo detergent পাউরুটি বিস্কুট সাবান শ্যাম্পু বাজার চাল ডাল মাছ মাংস মুরগি ডিম দুধ সবজি তেল পেঁয়াজ আলু চিনি ফল মুদি chal dal mach mangsho murgi dim dudh shobji tel peyaj alu chini potato chicken beef lentil flour atta আটা মরিচ রসুন" },
+  { id: "transport", name: "Transport", words: "uber pathao rickshaw cng bus taxi fuel petrol octane diesel train metro fare ride bike parking toll obhai flight car রিকশা রিক্সা সিএনজি বাস ট্রেন মেট্রো ভাড়া উবার পাঠাও তেলের পেট্রোল লঞ্চ riksha bhara vara launch leguna লেগুনা" },
+  { id: "bills", name: "Bills", words: "electricity electric bill bills internet wifi phone mobile recharge gas water flexiload utility utilities netbill বিদ্যুৎ বিল ইন্টারনেট ওয়াইফাই গ্যাস পানি মোবাইল রিচার্জ ফ্লেক্সিলোড biddut desco dpdc wasa titas" },
+  { id: "home", name: "Rent & Home", words: "rent maid house home furniture repair cleaning landlord বাসা বাসাভাড়া বুয়া দারোয়ান bua basa darwan ghor cook গৃহকর্মী" },
+  { id: "shopping", name: "Shopping", words: "clothes shirt tshirt pants shoes dress daraz amazon shopping bag watch gadget headphones panjabi saree কাপড় জামা জুতা শার্ট প্যান্ট শাড়ি পাঞ্জাবি শপিং দারাজ jama juta kapor" },
+  { id: "health", name: "Health", words: "medicine medicines doctor pharmacy hospital clinic gym checkup dentist medical test ঔষধ ওষুধ ডাক্তার হাসপাতাল ফার্মেসি টেস্ট oshudh osudh daktar" },
+  { id: "fun", name: "Fun & Travel", words: "movie cinema netflix spotify game games concert subscription youtube party outing trip travel hotel tour সিনেমা ঘুরতে বেড়াতে আড্ডা ghurte adda" },
+  { id: "education", name: "Education", words: "book books course tuition school college university class exam fee fees udemy stationery বই স্কুল কলেজ কোচিং টিউশন ফি খাতা পরীক্ষা boi coaching khata" },
+  { id: "family", name: "Family & Gifts", words: "gift gifts family mom dad mother father donation charity zakat wedding eid sadaqah মা বাবা আম্মু আব্বু ভাই বোন উপহার ঈদ যাকাত দান সদকা ammu abbu jakat salami সালামি" },
+  { id: "fees", name: "Mobile money fees", words: "cashout charge ক্যাশআউট চার্জ" },
   { id: "other", name: "Other", words: "" },
 ];
 export const CATEGORY_BY_ID = Object.fromEntries(CATEGORIES.map((c) => [c.id, c]));
+const BUILT_IN = [...CATEGORIES];
 
-const INCOME_WORDS = /\b(salary|income|received|got paid|payment from|paid me|client paid|freelance|invoice)\b/i;
+/** Adds the person's own categories to the shared list (just before "Other"). */
+export function syncCategories(custom = []) {
+  const mine = custom.map((c) => ({ id: c.id, name: c.name, words: c.words || "", custom: true }));
+  CATEGORIES.splice(0, CATEGORIES.length, ...mine, ...BUILT_IN);
+  for (const k of Object.keys(CATEGORY_BY_ID)) delete CATEGORY_BY_ID[k];
+  for (const c of CATEGORIES) CATEGORY_BY_ID[c.id] = c;
+}
 
 // ---------- dates ----------
+const dateLocale = () => (getLang() === "bn" ? "bn-BD" : "en-US");
 const pad = (n) => String(n).padStart(2, "0");
 export const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const validDate = (iso) => typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso);
 export const today = () => toISO(new Date());
-export const monthKey = (iso) => iso.slice(0, 7);
+export const monthKey = (iso) => String(iso || "").slice(0, 7);
 export const currentMonth = () => monthKey(today());
 export const monthIndex = (key) => {
   const [y, m] = key.split("-").map(Number);
@@ -43,29 +55,30 @@ export const keyFromIndex = (i) => `${Math.floor(i / 12)}-${pad((i % 12) + 1)}`;
 export const addMonths = (key, n) => keyFromIndex(monthIndex(key) + n);
 export const monthLabel = (key, short = false) => {
   const [y, m] = key.split("-").map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString("en-US", short ? { month: "short" } : { month: "long", year: "numeric" });
+  return new Date(y, m - 1, 1).toLocaleDateString(dateLocale(), short ? { month: "short" } : { month: "long", year: "numeric" });
 };
 export const daysInMonth = (key) => {
   const [y, m] = key.split("-").map(Number);
   return new Date(y, m, 0).getDate();
 };
 export const dayLabel = (iso) => {
-  const t = today();
-  if (iso === t) return "Today";
+  if (!validDate(iso)) return t("No date");
+  if (iso === today()) return t("Today");
   const y = new Date();
   y.setDate(y.getDate() - 1);
-  if (iso === toISO(y)) return "Yesterday";
+  if (iso === toISO(y)) return t("Yesterday");
   const [yy, mm, dd] = iso.split("-").map(Number);
-  return new Date(yy, mm - 1, dd).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  return new Date(yy, mm - 1, dd).toLocaleDateString(dateLocale(), { weekday: "short", month: "short", day: "numeric" });
 };
 
 // ---------- money ----------
 export const BN_DIGITS = "০১২৩৪৫৬৭৮৯";
-export function makeFormatter(code, digits = "latin") {
+export function makeFormatter(code, digits = "latin", hidden = false) {
   const cur = CURRENCIES.find((c) => c.code === code) || CURRENCIES[0];
   const locale = digits === "bangla" ? "bn-BD" : cur.locale;
   const nf = new Intl.NumberFormat(locale, { maximumFractionDigits: 2, minimumFractionDigits: 0 });
   const fmt = (n, { sign = false } = {}) => {
+    if (hidden) return `${cur.symbol}••••`;
     const v = Math.round((Number(n) || 0) * 100) / 100;
     const s = `${cur.symbol}${nf.format(Math.abs(v))}`;
     if (v < 0) return `−${s}`;
@@ -79,10 +92,10 @@ export function makeFormatter(code, digits = "latin") {
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 export const num = (v) => {
-  const n = parseFloat(String(v).replace(/,/g, ""));
+  const n = parseFloat(String(v ?? "").replace(/[০-৯]/g, (d) => BN_DIGITS.indexOf(d)).replace(/,/g, ""));
   return Number.isFinite(n) ? n : 0;
 };
-const sum = (arr, f = (x) => x.amount) => arr.reduce((a, x) => a + f(x), 0);
+export const sum = (arr, f = (x) => x.amount) => arr.reduce((a, x) => a + f(x), 0);
 
 // ---------- state ----------
 export const defaultState = () => ({
@@ -102,101 +115,194 @@ export const defaultState = () => ({
     },
     savingsGoal: "",
     digits: "latin",
+    lang: "en",
+    voiceLang: "bn-BD",
+    voiceAuto: true,
+    hidden: false,
+    feeRates: null,
+    zakat: null,
   },
   expenses: [],
   income: [],
   savings: [],
   accounts: [],
   learned: {},
+  // Added later. Older saved data simply starts with these empty.
+  transfers: [], // { id, amount, from, to, date, note, trx }
+  loans: [], // { id, dir: "lent" | "borrowed", person, amount, date, due, note, before, repayments: [{ id, amount, date, accountId }] }
+  bills: [], // { id, name, amount, category, day, accountId }. Paid months = expenses carrying billId + billMonth.
+  expected: [], // { id, client, amount, due, note }. Money in = income carrying expectedId.
+  plans: [], // { id, type: "dps" | "somiti", name, amount, day, start, count, turn, payout, paidBefore, closed }
+  planEntries: [], // { id, planId, kind: "pay" | "receive", month, amount, date, accountId }
+  goals: [], // { id, name, target, by }. Saved so far = savings carrying goalId.
+  customCats: [],
+  lastBackup: null,
 });
+const LISTS = ["expenses", "income", "savings", "accounts", "transfers", "loans", "bills", "expected", "plans", "planEntries", "goals", "customCats"];
 
+/** Fills in anything missing. Never removes or rewrites an entry. */
+export function normalize(parsed) {
+  const base = defaultState();
+  const p = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  const out = {
+    ...base,
+    ...p,
+    settings: { ...base.settings, ...(p.settings || {}), budget: { ...base.settings.budget, ...(p.settings?.budget || {}) } },
+    learned: p.learned && typeof p.learned === "object" ? p.learned : {},
+  };
+  for (const k of LISTS) if (!Array.isArray(out[k])) out[k] = [];
+  return out;
+}
+const damaged = (p) => !p || typeof p !== "object" || Array.isArray(p) || LISTS.some((k) => p[k] !== undefined && !Array.isArray(p[k]));
+
+const SAFETY_KEY = `${STORAGE_KEY}.safety`;
+const DAMAGED_KEY = `${STORAGE_KEY}.damaged`;
+let lastRaw = null; // what this tab last read or wrote, to notice changes from another tab
+
+export const loadProblem = { damaged: false };
 export function loadState() {
+  let raw = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(STORAGE_KEY);
+    lastRaw = raw;
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw);
-    const base = defaultState();
-    return {
-      ...base,
-      ...parsed,
-      settings: { ...base.settings, ...parsed.settings, budget: { ...base.settings.budget, ...(parsed.settings?.budget || {}) } },
-    };
+    if (damaged(parsed)) throw new Error("damaged");
+    return normalize(parsed);
   } catch {
+    if (raw) {
+      // Unreadable: keep an untouched copy before anything new is saved.
+      loadProblem.damaged = true;
+      try {
+        localStorage.setItem(`${DAMAGED_KEY}.${Date.now()}`, raw);
+        lastRaw = raw;
+      } catch {
+        loadProblem.blockSave = true; // no room for a copy, so never overwrite the original
+      }
+      try {
+        return normalize(JSON.parse(raw));
+      } catch {
+        /* not JSON at all */
+      }
+    }
     return defaultState();
   }
 }
-
-export function saveState(state) {
+export function damagedCopies() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return Object.keys(localStorage).filter((k) => k.startsWith(DAMAGED_KEY)).map((k) => localStorage.getItem(k));
   } catch {
-    /* storage unavailable (private window etc). App still works for this visit. */
+    return [];
   }
 }
 
-// ---------- quick add parsing ----------
-const STOP = new Set(["got", "tk", "taka", "bdt", "rs", "inr", "usd", "on", "for", "at", "the", "a", "an", "today", "yesterday", "spent", "paid", "bought", "from", "to"]);
-
-export function guessCategory(text, learned = {}) {
-  const words = text.toLowerCase().match(/[a-z]+/g) || [];
-  for (const w of words) if (learned[w] && CATEGORY_BY_ID[learned[w]]) return learned[w];
-  for (const c of CATEGORIES) {
-    if (!c.words) continue;
-    const list = c.words.split(" ");
-    if (words.some((w) => list.includes(w) || (w.length > 3 && list.includes(w.replace(/s$/, ""))))) return c.id;
+/** Returns false when the browser refused, so the app can say so. */
+export function saveState(state) {
+  if (loadProblem.blockSave) return false;
+  try {
+    const raw = JSON.stringify(state);
+    localStorage.setItem(STORAGE_KEY, raw);
+    lastRaw = raw;
+    return true;
+  } catch {
+    return false;
   }
-  return "other";
 }
 
-/** "lunch 250", "+15000 client Rahim", "uber 320 yesterday", "1.5k groceries" */
-export function parseQuick(text, learned = {}) {
-  const raw = text.trim();
-  let isIncome = raw.startsWith("+") || INCOME_WORDS.test(raw);
-  let amount = 0;
-  const m = raw.match(/(\d[\d,]*(?:\.\d+)?)\s*(k\b)?/i);
-  if (m) {
-    amount = num(m[1]) * (m[2] ? 1000 : 1);
+/** The saved data if another tab changed it since this tab last looked, else null. */
+export function changedElsewhere() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw || raw === lastRaw) return null;
+    const parsed = JSON.parse(raw);
+    if (damaged(parsed)) return null;
+    lastRaw = raw;
+    return normalize(parsed);
+  } catch {
+    return null;
   }
-  let date = today();
-  if (/\byesterday\b/i.test(raw)) {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    date = toISO(d);
-  }
-  let note = raw
-    .replace(/^\+/, "")
-    .replace(m ? m[0] : "", " ")
-    .replace(/[৳$€£₹]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w && !STOP.has(w.toLowerCase()))
-    .join(" ")
-    .trim();
-  note = note.charAt(0).toUpperCase() + note.slice(1);
-  return { isIncome, amount, note, date, category: guessCategory(raw, learned) };
 }
 
-export function learnFrom(learned, note, category) {
-  const next = { ...learned };
-  const words = (note.toLowerCase().match(/[a-z]+/g) || []).filter((w) => w.length > 2 && !STOP.has(w));
-  for (const w of words) next[w] = category;
-  return next;
+// ---------- safety copies: made before anything replaces all data ----------
+export const entryCount = (s) => LISTS.reduce((a, k) => a + (Array.isArray(s?.[k]) ? s[k].length : 0), 0);
+export function safetyCopies() {
+  try {
+    const l = JSON.parse(localStorage.getItem(SAFETY_KEY) || "[]");
+    return Array.isArray(l) ? l : [];
+  } catch {
+    return [];
+  }
+}
+/** true when the copy is stored (or there was nothing to keep). */
+export function keepSafetyCopy(state, reason) {
+  if (!entryCount(state)) return true;
+  const list = [{ at: Date.now(), reason, sample: !!state.isSample, state }, ...safetyCopies()];
+  // Real data is never pushed out by sample data. Keep the 5 newest real copies and 1 sample copy.
+  const real = list.filter((c) => !c.sample).slice(0, 5);
+  const sample = list.filter((c) => c.sample).slice(0, 1);
+  try {
+    localStorage.setItem(SAFETY_KEY, JSON.stringify([...real, ...sample].sort((a, b) => b.at - a.at)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function clearSafetyCopies() {
+  try {
+    localStorage.removeItem(SAFETY_KEY);
+    Object.keys(localStorage).filter((k) => k.startsWith(DAMAGED_KEY)).forEach((k) => localStorage.removeItem(k));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Reads a backup file. Throws if it is not one. */
+export function readBackup(text) {
+  const data = JSON.parse(text);
+  if (!data || !Array.isArray(data.expenses) || damaged(data)) throw new Error("not a backup");
+  for (const k of ["expenses", "income", "savings"]) {
+    if ((data[k] || []).some((x) => !x || typeof x !== "object" || !Number.isFinite(Number(x.amount)))) throw new Error("not a backup");
+  }
+  const s = normalize(data);
+  for (const k of LISTS) s[k] = s[k].map((x) => ({ ...x, id: x.id || uid(), ...(x.amount !== undefined ? { amount: Number(x.amount) } : {}) }));
+  return { ...s, onboarded: true };
 }
 
 // ---------- totals ----------
 export const inMonth = (list, key) => list.filter((x) => monthKey(x.date) === key);
 
+export const loanPaid = (l) => sum(l.repayments || []);
+export const loanLeft = (l) => Math.max(0, l.amount - loanPaid(l));
+/** Effect of dhar on your cash. "before" = it happened before you set up Taka, so only repayments move money. */
+const loanCash = (l) => {
+  const s = l.dir === "lent" ? -1 : 1;
+  return (l.before ? 0 : s * l.amount) - s * loanPaid(l);
+};
+const planCash = (e) => (e.kind === "receive" ? e.amount : -e.amount);
+
 export function totals(state) {
   const income = sum(state.income);
   const spent = sum(state.expenses);
   const saved = sum(state.savings);
-  const available = num(state.settings.startingBalance) + income - spent - saved;
-  return { income, spent, saved, available };
+  const dhar = sum(state.loans, loanCash);
+  const plans = sum(state.planEntries, planCash);
+  const available = num(state.settings.startingBalance) + income - spent - saved + dhar + plans;
+  const owedToMe = sum(state.loans.filter((l) => l.dir === "lent"), loanLeft);
+  const iOwe = sum(state.loans.filter((l) => l.dir === "borrowed"), loanLeft);
+  return { income, spent, saved, available, owedToMe, iOwe, inPlans: Math.max(0, -plans) };
 }
 
 export function accountBalance(state, acc) {
-  const inc = sum(state.income.filter((i) => i.accountId === acc.id));
-  const exp = sum(state.expenses.filter((e) => e.accountId === acc.id));
-  return num(acc.opening) + inc - exp;
+  const at = (l) => l.filter((x) => x.accountId === acc.id);
+  let b = num(acc.opening) + sum(at(state.income)) - sum(at(state.expenses));
+  b += sum(at(state.planEntries), planCash);
+  for (const x of state.transfers) b += (x.to === acc.id ? x.amount : 0) - (x.from === acc.id ? x.amount : 0);
+  for (const l of state.loans) {
+    const s = l.dir === "lent" ? -1 : 1;
+    if (l.accountId === acc.id && !l.before) b += s * l.amount;
+    b -= s * sum(at(l.repayments || []));
+  }
+  return b;
 }
 
 export function byCategory(expenses) {
@@ -227,6 +333,7 @@ export function budgetFor(state, key) {
   const mi = monthIndex(key);
   const parts = [];
   for (const inc of state.income) {
+    if (!validDate(inc.date)) continue;
     const pct = inc.budgetPct ?? num(b.percent);
     const spread = Math.max(1, inc.spread ?? num(b.spreadMonths) ?? 1);
     if (!pct) continue;
@@ -323,5 +430,46 @@ export function sampleState() {
     [1, 25, -3000, "Laptop repair"],
   ];
   for (const [ago, d, amount, note] of sv) s.savings.push({ id: uid(), amount, note, date: dayIn(addMonths(cm, -ago), d) });
+  // Newer features, so every screen has something to look at.
+  const soon = (n) => {
+    const d = new Date();
+    d.setDate(d.getDate() + n);
+    return toISO(d);
+  };
+  const [bank, bkash, cash] = accs;
+  s.transfers = [
+    { id: uid(), amount: 30000, from: bank.id, to: cash.id, date: dayIn(addMonths(cm, -3), 5), note: "ATM" },
+    { id: uid(), amount: 10000, from: bkash.id, to: cash.id, date: dayIn(addMonths(cm, -1), 12), note: "Cash out" },
+  ];
+  s.expenses.push({ id: uid(), amount: 185, category: "fees", note: "Cash out fee", date: dayIn(addMonths(cm, -1), 12), accountId: bkash.id });
+  const rice = [[4, 350, 5], [2, 365, 5], [1, 390, 5]];
+  for (const [ago, amount, n] of rice) s.expenses.push({ id: uid(), amount, category: "groceries", note: "Rice", qty: { n, unit: "kg" }, date: dayIn(addMonths(cm, -ago), 13), accountId: cash.id });
+  s.expenses.push({ id: uid(), amount: 150, category: "groceries", note: "Eggs", qty: { n: 12, unit: "pc" }, date: dayIn(addMonths(cm, -1), 4), accountId: cash.id });
+  const last = Math.min(28, nowDay + 3);
+  s.bills = [
+    { id: uid(), name: "Internet", amount: 1200, category: "bills", day: last, accountId: bank.id },
+    { id: uid(), name: "Maid", amount: 3000, category: "home", day: 28, accountId: cash.id },
+  ];
+  s.loans = [
+    { id: uid(), dir: "lent", person: "Rahim", amount: 5000, date: soon(-20), due: soon(4), note: "", before: false, repayments: [{ id: uid(), amount: 2000, date: soon(-6), accountId: null }] },
+    { id: uid(), dir: "borrowed", person: "Bhaiya", amount: 3000, date: soon(-12), due: "", note: "", before: false, repayments: [] },
+  ];
+  const paidLate = uid();
+  s.expected = [
+    { id: paidLate, client: "Kolpo", amount: 70000, due: dayIn(addMonths(cm, -1), 3), note: "Brand identity" },
+    { id: uid(), client: "Kolpo", amount: 25000, due: soon(12), note: "Packaging" },
+    { id: uid(), client: "Northwind", amount: 18000, due: soon(-5), note: "App icons" },
+  ];
+  s.income.find((x) => x.source.includes("Kolpo")).expectedId = paidLate;
+  const dps = uid(), som = uid();
+  s.plans = [
+    { id: dps, type: "dps", name: "Bank DPS", amount: 2000, day: 10, start: addMonths(cm, -2), count: 36, paidBefore: 0 },
+    { id: som, type: "somiti", name: "Office somiti", amount: 1500, day: 25, start: addMonths(cm, -2), count: 10, turn: addMonths(cm, 2), payout: 15000, paidBefore: 0 },
+  ];
+  for (const [planId, amount, d] of [[dps, 2000, 10], [som, 1500, 25]])
+    for (const ago of [2, 1]) s.planEntries.push({ id: uid(), planId, kind: "pay", month: addMonths(cm, -ago), amount, date: dayIn(addMonths(cm, -ago), d), accountId: null });
+  const goal = uid();
+  s.goals = [{ id: goal, name: "Eid shopping", target: 20000, by: soon(75) }];
+  s.savings.push({ id: uid(), amount: 5000, note: "Eid shopping", goalId: goal, date: dayIn(addMonths(cm, -1), 11) });
   return s;
 }

@@ -1,23 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Utensils, ShoppingBasket, Bus, Receipt, Home as HomeIcon, ShoppingBag, HeartPulse, Popcorn, GraduationCap, Gift, CircleDot,
-  LayoutDashboard, ListOrdered, Wallet, Gauge, PiggyBank, Landmark, Settings, Plus, ChevronLeft, ChevronRight, Trash2, X,
-  ArrowDownLeft, ArrowUpRight, CornerDownLeft, Info,
+  LayoutDashboard, ListOrdered, Wallet, Gauge, PiggyBank, LayoutGrid, Landmark, Settings, Plus, ChevronLeft, ChevronRight, Trash2,
+  ArrowDownLeft, ArrowUpRight, ArrowRight, Info, Search, Eye, EyeOff, Pencil,
 } from "lucide-react";
 import {
-  CATEGORIES, CATEGORY_BY_ID, CURRENCIES, defaultState, loadState, saveState, sampleState, makeFormatter, parseQuick, learnFrom,
-  today, currentMonth, monthKey, addMonths, monthLabel, daysInMonth, dayLabel, inMonth, totals, accountBalance, byCategory,
-  budgetFor, budgetStatus, uid, num,
+  CATEGORY_BY_ID, defaultState, loadState, saveState, makeFormatter, syncCategories, changedElsewhere, keepSafetyCopy, safetyCopies, loadProblem, damagedCopies,
+  normalize, today, currentMonth, monthKey, addMonths, monthLabel, daysInMonth, dayLabel, validDate, inMonth, totals, accountBalance, byCategory,
+  budgetFor, budgetStatus, uid, num, entryCount,
 } from "./lib.js";
-import { Money, TakaTank, Guilloche, CoinStack, Microprint, TakaMark, TakaDraw } from "./visuals.jsx";
+import { Money, TakaTank, Guilloche, CoinStack, Microprint, TakaMark } from "./visuals.jsx";
 import { flyCoins, rainInto, stamp, burst, visible } from "./fx.js";
+import { t, tx, setLang } from "./i18n.js";
+import { catIcon, Tile, Field, MoneyInput, Empty, Modal } from "./ui.jsx";
+import { applyEntries, removeIds, addDays, daysBetween } from "./plan.js";
+import { learnFrom } from "./parse.js";
+import { QuickAdd, SmsSheet } from "./quick.jsx";
+import { EditModal, SettingsModal, Onboarding } from "./settings.jsx";
+import { SafeCard, ComingUp, MoreView, TOOLS } from "./tools.jsx";
+import { saveFile } from "./files.js";
 
 const APP_NAME = "Taka";
 
-const CAT_ICONS = {
-  food: Utensils, groceries: ShoppingBasket, transport: Bus, bills: Receipt, home: HomeIcon, shopping: ShoppingBag,
-  health: HeartPulse, fun: Popcorn, education: GraduationCap, family: Gift, other: CircleDot,
-};
 
 const TABS = [
   { id: "home", label: "Home", icon: LayoutDashboard },
@@ -25,12 +28,24 @@ const TABS = [
   { id: "income", label: "Income", icon: Wallet },
   { id: "budget", label: "Budget", icon: Gauge },
   { id: "savings", label: "Savings", icon: PiggyBank },
-  { id: "accounts", label: "Accounts", icon: Landmark },
+  { id: "more", label: "More", icon: LayoutGrid },
 ];
 
 const readHash = () => {
   const h = (typeof location !== "undefined" ? location.hash : "").replace("#", "");
-  return TABS.some((t) => t.id === h) ? h : "home";
+  return h === "accounts" || TABS.some((x) => x.id === h) || TOOLS.some((x) => x.id === h) ? h : "home";
+};
+
+/** Text shared into the app (Android share sheet) or passed in the link. */
+const readShared = () => {
+  try {
+    const q = new URLSearchParams(location.search);
+    const text = q.get("text") || q.get("title") || "";
+    if (text) history.replaceState(null, "", location.pathname + location.hash);
+    return text;
+  } catch {
+    return "";
+  }
 };
 
 export default function App() {
@@ -40,18 +55,54 @@ export default function App() {
   const [editing, setEditing] = useState(null); // { kind, item }
   const [showSettings, setShowSettings] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [sms, setSms] = useState(readShared); // wallet message being read; "" = closed, " " = open and empty
   const [spendFilter, setSpendFilter] = useState(null);
-  const undoRef = useRef(null);
+  const [saveFailed, setSaveFailed] = useState(!!loadProblem.blockSave);
+  const [damaged, setDamaged] = useState(loadProblem.damaged);
+  const [confirmFresh, setConfirmFresh] = useState(false);
   const toastTimer = useRef(null);
+  const alreadySaved = useRef(state); // nothing is written until something changes
 
-  useEffect(() => saveState(state), [state]);
+  setLang(state.settings.lang);
+  useMemo(() => syncCategories(state.customCats), [state.customCats]);
+  useEffect(() => {
+    document.documentElement.lang = state.settings.lang === "bn" ? "bn" : "en";
+  }, [state.settings.lang]);
+
+  useEffect(() => {
+    if (alreadySaved.current === state) return;
+    setSaveFailed(!saveState(state));
+  }, [state]);
+
+  // Another tab saved something: show it here instead of overwriting it later.
+  useEffect(() => {
+    const pull = () => {
+      const fresh = changedElsewhere();
+      if (!fresh) return;
+      alreadySaved.current = fresh;
+      setState(fresh);
+    };
+    const onShow = () => document.visibilityState === "visible" && pull();
+    window.addEventListener("storage", pull);
+    window.addEventListener("focus", pull);
+    window.addEventListener("pageshow", pull);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      window.removeEventListener("storage", pull);
+      window.removeEventListener("focus", pull);
+      window.removeEventListener("pageshow", pull);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, []);
+
   useEffect(() => {
     const on = () => setTab(readHash());
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
 
-  const fmt = useMemo(() => makeFormatter(state.settings.currency, state.settings.digits), [state.settings.currency, state.settings.digits]);
+  const { currency, digits, hidden } = state.settings;
+  const fmt = useMemo(() => makeFormatter(currency, digits, hidden), [currency, digits, hidden]);
 
   const go = (id, filter = null) => {
     setTab(id);
@@ -67,103 +118,210 @@ export default function App() {
   const notify = (msg, action) => {
     clearTimeout(toastTimer.current);
     setToast({ msg, action, key: Date.now() });
-    toastTimer.current = setTimeout(() => setToast(null), action ? 6000 : 2800);
+    toastTimer.current = setTimeout(() => setToast(null), action ? 7000 : 2800);
   };
 
   // ---------- actions ----------
-  const update = (fn) => setState((s) => fn(s));
-
-  const addExpense = (e) => {
-    update((s) => ({
-      ...s,
-      expenses: [{ id: uid(), ...e }, ...s.expenses],
-      learned: e.note ? learnFrom(s.learned, e.note, e.category) : s.learned,
-    }));
-    notify(`Added ${fmt(e.amount)} to ${CATEGORY_BY_ID[e.category].name}`);
+  /** Every change starts from the newest saved data, even if another tab changed it a moment ago. */
+  const update = (fn) => {
+    const fresh = changedElsewhere();
+    setState((s) => fn(fresh || s));
   };
 
-  const addIncome = (inc, countsToBudget = true) => {
-    const b = state.settings.budget;
-    const record = { id: uid(), ...inc, budgetPct: countsToBudget ? num(b.percent) : 0, spread: Math.max(1, num(b.spreadMonths) || 1) };
-    update((s) => ({ ...s, income: [record, ...s.income] }));
-    const suggest = Math.round(inc.amount * 0.2);
-    notify(`Income of ${fmt(inc.amount)} added`, {
-      label: `Save 20% (${fmt(suggest)})`,
-      run: () => {
-        update((s) => ({ ...s, savings: [{ id: uid(), amount: suggest, note: inc.source ? `From ${inc.source}` : "From income", date: today() }, ...s.savings] }));
-        notify(`${fmt(suggest)} moved to savings`);
-        flyCoins(visible("[data-fx=tank]") || visible("[data-fx-tab=income]"), visible("[data-fx=savings]") || visible("[data-fx-tab=savings]"), { count: 8 });
-      },
-    });
+  /** Adds entries. Undo removes only what this call added. Returns how many were stored. */
+  const commit = (entries, { accountId = null, quiet = false } = {}) => {
+    const fresh = changedElsewhere();
+    const { state: next, ids } = applyEntries(fresh || state, entries, accountId);
+    setState(next);
+    if (quiet || !ids.length) return ids.length;
+    const undo = { label: t("Undo"), run: () => update((s) => removeIds(s, ids)) };
+    const [e] = entries;
+    if (entries.length > 1) notify(t("{n} entries added", { n: fmt.digit(ids.length) }), undo);
+    else if (e.kind === "income") {
+      const suggest = Math.round(e.amount * 0.2);
+      if (e.noSuggest || suggest <= 0) return notify(t("Income of {x} added", { x: fmt(e.amount) }), undo), 1;
+      notify(t("Income of {x} added", { x: fmt(e.amount) }), {
+        label: t("Save 20% ({x})", { x: fmt(suggest) }),
+        run: () => {
+          update((s) => ({ ...s, savings: [{ id: uid(), amount: suggest, note: e.note ? t("From {x}", { x: e.note }) : t("From income"), date: today() }, ...s.savings] }));
+          notify(t("{x} moved to savings", { x: fmt(suggest) }));
+          flyCoins(visible("[data-fx=tank]") || visible("[data-fx-tab=income]"), visible("[data-fx=savings]") || visible("[data-fx-tab=savings]"), { count: 8 });
+        },
+      });
+    } else if (e.kind === "expense") notify(t("Added {x} to {c}", { x: fmt(e.amount), c: t(CATEGORY_BY_ID[e.category]?.name || "Other") }), undo);
+    else notify(t("{x} saved", { x: fmt(e.amount) }), undo);
+    return ids.length;
   };
 
   const saveEdit = (kind, item) => {
-    update((s) => ({ ...s, [kind]: s[kind].map((x) => (x.id === item.id ? item : x)) }));
+    const old = state[kind].find((x) => x.id === item.id);
+    const learn = kind === "expenses" && old && old.category !== item.category;
+    update((s) => ({
+      ...s,
+      [kind]: s[kind].map((x) => (x.id === item.id ? { ...x, ...item } : x)),
+      learned: learn ? learnFrom(s.learned, item.note || "", item.category) : s.learned,
+    }));
     setEditing(null);
-    notify("Saved");
+    notify(t("Saved"));
   };
 
   const remove = (kind, id) => {
-    undoRef.current = state;
+    const at = state[kind].findIndex((x) => x.id === id);
+    const item = state[kind][at];
     update((s) => ({ ...s, [kind]: s[kind].filter((x) => x.id !== id) }));
     setEditing(null);
-    notify("Deleted", { label: "Undo", run: () => setState(undoRef.current) });
+    if (!item) return;
+    notify(t("Deleted"), {
+      label: t("Undo"),
+      run: () =>
+        update((s) => {
+          if (s[kind].some((x) => x.id === id)) return s;
+          const l = [...s[kind]];
+          l.splice(Math.min(at, l.length), 0, item);
+          return { ...s, [kind]: l };
+        }),
+    });
   };
 
-  const actions = { addExpense, addIncome, update, notify, remove, setEditing, go };
+  /** Swaps all data (sample, restore, erase) after keeping a safety copy of what was there. */
+  const replaceAll = (next, reason) => {
+    const old = changedElsewhere() || state;
+    if (!keepSafetyCopy(old, reason)) {
+      notify(t("Not done: there is no room for a safety copy. Download a backup first."));
+      return false;
+    }
+    alreadySaved.current = null;
+    setState(next);
+    window.scrollTo({ top: 0 });
+    if (next.onboarded && entryCount(old)) notify(t("Done. Your earlier data is kept."), { label: t("Undo"), run: () => setState(old) });
+    return true;
+  };
+
+  const edit = (kind, item) => setEditing({ kind, item });
+  const actions = { commit, update, notify, remove, edit, go, openSms: (text = "") => setSms(text || " "), openAdd: () => setShowAdd(true), replaceAll };
+
+  const alerts = (
+    <>
+      {saveFailed && (
+        <div className="alert" role="alert">
+          {t("Taka can't save in this browser right now. New entries will be lost when you close it. Download a backup from Settings.")}
+        </div>
+      )}
+      {damaged && (
+        <div className="alert" role="alert">
+          <span>{t("Your saved data could not be read. Nothing was deleted: an untouched copy is kept.")}</span>{" "}
+          <button className="link-btn" onClick={() => saveFile(`taka-damaged-${today()}.json`, new Blob([damagedCopies().join("\n") || "{}"], { type: "application/json" }))}>
+            {t("Download that copy")}
+          </button>{" "}
+          <button className="link-btn" onClick={() => setDamaged(false)}>
+            {t("Hide")}
+          </button>
+        </div>
+      )}
+    </>
+  );
 
   if (!state.onboarded) {
     return (
-      <Onboarding
-        onDone={(s) => {
-          setState(s);
-          window.scrollTo({ top: 0 });
-        }}
-      />
+      <>
+        {alerts}
+        <Onboarding onDone={(s) => (entryCount(state) ? replaceAll(s, "start") : setState(s), window.scrollTo({ top: 0 }))} />
+      </>
     );
   }
 
+  const isTool = tab === "accounts" || TOOLS.some((x) => x.id === tab);
+  const mainTab = isTool ? "more" : tab;
+  const idx = TABS.findIndex((x) => x.id === mainTab);
+  const props = { state, fmt, actions };
+  const Tool = TOOLS.find((x) => x.id === tab)?.view;
   const view = {
-    home: <HomeView state={state} fmt={fmt} actions={actions} />,
-    spending: <SpendingView state={state} fmt={fmt} actions={actions} filter={spendFilter} setFilter={setSpendFilter} />,
-    income: <IncomeView state={state} fmt={fmt} actions={actions} />,
-    budget: <BudgetView state={state} fmt={fmt} actions={actions} />,
-    savings: <SavingsView state={state} fmt={fmt} actions={actions} />,
-    accounts: <AccountsView state={state} fmt={fmt} actions={actions} />,
-  }[tab];
+    home: <HomeView {...props} />,
+    spending: <SpendingView {...props} filter={spendFilter} setFilter={setSpendFilter} />,
+    income: <IncomeView {...props} />,
+    budget: <BudgetView {...props} />,
+    savings: <SavingsView {...props} />,
+    accounts: <AccountsView {...props} />,
+    more: <MoreView {...props} />,
+  }[tab] || (Tool && <Tool {...props} />);
+
+  const realCopy = state.isSample && safetyCopies().find((c) => !c.sample);
+  const backupAge = state.lastBackup ? daysBetween(state.lastBackup, today()) : null;
+  const newSince = state.expenses.filter((e) => !state.lastBackup || e.date > state.lastBackup).length;
+  const askBackup = !state.isSample && tab === "home" && newSince >= 20 && (backupAge === null || backupAge >= 14) && !(state.settings.backupLater > today());
+  const setSetting = (patch) => update((s) => ({ ...s, settings: { ...s.settings, ...patch } }));
+  const hideBtn = (
+    <button className="icon-btn" aria-label={hidden ? t("Show amounts") : t("Hide amounts")} aria-pressed={!!hidden} onClick={() => setSetting({ hidden: !hidden })}>
+      {hidden ? <EyeOff size={20} /> : <Eye size={20} />}
+    </button>
+  );
 
   return (
     <div className="shell">
       <aside className="sidebar">
         <Brand />
-        <nav className="side-nav" aria-label="Main" style={{ "--idx": TABS.findIndex((t) => t.id === tab) }}>
+        <nav className="side-nav" aria-label={t("Main")} style={{ "--idx": idx }}>
           <span className="side-indicator" aria-hidden="true" />
-          {TABS.map((t) => (
-            <button key={t.id} data-fx-tab={t.id} className={`side-link ${tab === t.id ? "is-active" : ""}`} onClick={() => go(t.id)}>
-              <t.icon size={18} aria-hidden /> {t.label}
+          {TABS.map((x) => (
+            <button key={x.id} data-fx-tab={x.id} className={`side-link ${mainTab === x.id ? "is-active" : ""}`} onClick={() => go(x.id)}>
+              <x.icon size={18} aria-hidden /> {t(x.label)}
             </button>
           ))}
         </nav>
+        <button className="side-link" onClick={() => setSetting({ hidden: !hidden })} aria-pressed={!!hidden}>
+          {hidden ? <EyeOff size={18} aria-hidden /> : <Eye size={18} aria-hidden />} {hidden ? t("Show amounts") : t("Hide amounts")}
+        </button>
         <button className="side-link" onClick={() => setShowSettings(true)}>
-          <Settings size={18} aria-hidden /> Settings
+          <Settings size={18} aria-hidden /> {t("Settings")}
         </button>
       </aside>
 
       <div className="main">
         <header className="topbar">
           <Brand />
-          <button className="icon-btn" aria-label="Settings" onClick={() => setShowSettings(true)}>
-            <Settings size={20} />
-          </button>
+          <span className="top-actions">
+            {hideBtn}
+            <button className="icon-btn" aria-label={t("Settings")} onClick={() => setShowSettings(true)}>
+              <Settings size={20} />
+            </button>
+          </span>
         </header>
         <Microprint text="TAKA ৳ ০১২৩৪৫৬৭৮৯ ৳ SPEND · EARN · SAVE ৳ ১০০ ৳ ৫০০ ৳ ১০০০" />
+        {alerts}
 
         {state.isSample && (
           <div className="sample-banner">
             <Info size={16} aria-hidden />
-            <span>You're looking at sample data.</span>
-            <button className="link-btn" onClick={() => setState({ ...defaultState(), onboarded: false })}>
-              Start fresh
+            <span>{t("You're looking at sample data.")}</span>
+            {realCopy ? (
+              <button className="link-btn" onClick={() => replaceAll(normalize(realCopy.state), "sample")}>
+                {t("Back to my data")}
+              </button>
+            ) : confirmFresh ? (
+              <>
+                <button className="link-btn" onClick={() => (setConfirmFresh(false), replaceAll({ ...defaultState(), settings: { ...defaultState().settings, lang: state.settings.lang, digits: state.settings.digits } }, "sample"))}>
+                  {t("Yes, clear everything here")}
+                </button>
+                <button className="link-btn quiet" onClick={() => setConfirmFresh(false)}>
+                  {t("Cancel")}
+                </button>
+              </>
+            ) : (
+              <button className="link-btn" onClick={() => setConfirmFresh(true)}>
+                {t("Start fresh")}
+              </button>
+            )}
+          </div>
+        )}
+        {askBackup && (
+          <div className="sample-banner">
+            <Info size={16} aria-hidden />
+            <span>{t("{n} entries since your last backup.", { n: fmt.digit(newSince) })}</span>
+            <button className="link-btn" onClick={() => setShowSettings(true)}>
+              {t("Back up")}
+            </button>
+            <button className="link-btn quiet" onClick={() => setSetting({ backupLater: addDays(today(), 7) })}>
+              {t("Later")}
             </button>
           </div>
         )}
@@ -174,30 +332,31 @@ export default function App() {
       </div>
 
       {tab !== "home" && (
-        <button className="fab" aria-label="Add expense or income" onClick={() => setShowAdd(true)}>
+        <button className="fab" aria-label={t("Add expense or income")} onClick={() => setShowAdd(true)}>
           <Plus size={26} />
         </button>
       )}
 
-      <nav className="bottom-nav" aria-label="Main" style={{ "--idx": TABS.findIndex((t) => t.id === tab) }}>
+      <nav className="bottom-nav" aria-label={t("Main")} style={{ "--idx": idx }}>
         <span className="bn-indicator" aria-hidden="true">
           <span>৳</span>
         </span>
-        {TABS.map((t) => (
-          <button key={t.id} data-fx-tab={t.id} className={`bn-item ${tab === t.id ? "is-active" : ""}`} onClick={() => go(t.id)} aria-current={tab === t.id ? "page" : undefined}>
-            <t.icon size={20} aria-hidden />
-            <span>{t.label}</span>
+        {TABS.map((x) => (
+          <button key={x.id} data-fx-tab={x.id} className={`bn-item ${mainTab === x.id ? "is-active" : ""}`} onClick={() => go(x.id)} aria-current={mainTab === x.id ? "page" : undefined}>
+            <x.icon size={20} aria-hidden />
+            <span>{t(x.label)}</span>
           </button>
         ))}
       </nav>
 
       {showAdd && (
-        <Modal title="Add" onClose={() => setShowAdd(false)}>
-          <QuickAdd state={state} fmt={fmt} actions={actions} autoFocus onAdded={() => setShowAdd(false)} />
+        <Modal title={t("Add")} onClose={() => setShowAdd(false)}>
+          <QuickAdd {...props} autoFocus onAdded={() => setShowAdd(false)} />
         </Modal>
       )}
+      {sms && <SmsSheet {...props} text={sms} onClose={() => setSms("")} />}
       {editing && <EditModal state={state} fmt={fmt} editing={editing} onSave={saveEdit} onDelete={remove} onClose={() => setEditing(null)} />}
-      {showSettings && <SettingsModal state={state} setState={setState} onClose={() => setShowSettings(false)} notify={notify} />}
+      {showSettings && <SettingsModal state={state} actions={actions} fmt={fmt} onClose={() => setShowSettings(false)} />}
 
       {toast && (
         <div className="toast" role="status" key={toast.key}>
@@ -219,7 +378,7 @@ export default function App() {
   );
 }
 
-function Brand() {
+export function Brand() {
   return (
     <div className="brand">
       <TakaMark />
@@ -228,131 +387,7 @@ function Brand() {
   );
 }
 
-// ======================================================================
-// Quick add: one input for everything
-// ======================================================================
-const EXAMPLES = ["lunch 250", "uber 180 yesterday", "groceries 1.2k", "+25000 client payment", "netflix 650"];
 
-function QuickAdd({ state, fmt, actions, autoFocus, onAdded }) {
-  const [text, setText] = useState("");
-  const [modeOverride, setModeOverride] = useState(null);
-  const [catOverride, setCatOverride] = useState(null);
-  const [accountId, setAccountId] = useState("");
-  const [error, setError] = useState("");
-  const [ex, setEx] = useState(0);
-  const inputRef = useRef(null);
-  const formRef = useRef(null);
-  const goRef = useRef(null);
-
-  useEffect(() => {
-    const t = setInterval(() => setEx((i) => (i + 1) % EXAMPLES.length), 3000);
-    return () => clearInterval(t);
-  }, []);
-
-  const parsed = useMemo(() => parseQuick(text, state.learned), [text, state.learned]);
-  const mode = modeOverride ?? (parsed.isIncome ? "income" : "expense");
-  const category = catOverride ?? parsed.category;
-  const has = text.trim().length > 0;
-
-  const submit = (e) => {
-    e.preventDefault();
-    if (!parsed.amount) {
-      setError("Add an amount, for example “lunch 250”.");
-      return;
-    }
-    const acc = accountId || null;
-    const stampOn = formRef.current?.closest(".hero-card, .modal") || formRef.current;
-    if (mode === "income") {
-      actions.addIncome({ amount: parsed.amount, source: parsed.note || "Income", date: parsed.date, accountId: acc });
-      stamp(stampOn, `RECEIVED ${fmt(parsed.amount)}`, "in");
-      rainInto(visible("[data-fx=tank]") || visible("[data-fx-tab=income]"));
-    } else {
-      actions.addExpense({ amount: parsed.amount, category, note: parsed.note || CATEGORY_BY_ID[category].name, date: parsed.date, accountId: acc });
-      stamp(stampOn, `PAID ${fmt(parsed.amount)}`, "paid");
-      flyCoins(goRef.current, visible("[data-fx=tank]") || visible("[data-fx-tab=spending]"), { count: Math.min(10, 3 + Math.round(Math.log10(parsed.amount + 1) * 1.5)), kind: "pink" });
-    }
-    setText("");
-    setModeOverride(null);
-    setCatOverride(null);
-    setError("");
-    onAdded?.();
-    inputRef.current?.focus();
-  };
-
-  return (
-    <form className="quick" onSubmit={submit} ref={formRef}>
-      <div className="seg" role="radiogroup" aria-label="Type">
-        <button type="button" role="radio" aria-checked={mode === "expense"} className={mode === "expense" ? "on" : ""} onClick={() => setModeOverride("expense")}>
-          <ArrowUpRight size={15} aria-hidden /> Spent
-        </button>
-        <button type="button" role="radio" aria-checked={mode === "income"} className={mode === "income" ? "on" : ""} onClick={() => setModeOverride("income")}>
-          <ArrowDownLeft size={15} aria-hidden /> Got paid
-        </button>
-      </div>
-
-      <div className={`quick-field ${error ? "has-error" : ""}`}>
-        <input
-          id="quick-input"
-          ref={inputRef}
-          autoFocus={autoFocus}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            setError("");
-            if (!e.target.value) {
-              setCatOverride(null);
-              setModeOverride(null);
-            }
-          }}
-          placeholder={`Try “${EXAMPLES[ex]}”`}
-          aria-label="What did you spend or earn? Type a note and an amount"
-          autoComplete="off"
-          enterKeyHint="done"
-        />
-        <button className="quick-go" type="submit" aria-label="Add" disabled={!has} ref={goRef}>
-          <CornerDownLeft size={18} />
-        </button>
-      </div>
-      {error && <p className="field-error">{error}</p>}
-
-      {has && (
-        <div className="quick-preview">
-          <div className="qp-line">
-            <span className={`pill ${mode === "income" ? "pill-in" : ""}`}>{mode === "income" ? "Income" : "Expense"}</span>
-            {parsed.amount ? <Money value={parsed.amount} fmt={fmt} className="qp-amt" /> : <strong className="qp-amt">{fmt.symbol}?</strong>}
-            <span className="muted">{parsed.note || (mode === "income" ? "Income" : CATEGORY_BY_ID[category].name)}</span>
-            <span className="muted">· {dayLabel(parsed.date)}</span>
-          </div>
-          {mode === "expense" && (
-            <div className="chips" role="radiogroup" aria-label="Category">
-              {CATEGORIES.map((c) => {
-                const Icon = CAT_ICONS[c.id];
-                return (
-                  <button type="button" key={c.id} role="radio" aria-checked={category === c.id} className={`chip ${category === c.id ? "on" : ""}`} onClick={() => setCatOverride(c.id)}>
-                    <Icon size={14} aria-hidden /> {c.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {state.accounts.length > 0 && (
-            <label className="inline-select">
-              {mode === "income" ? "Into" : "Paid from"}
-              <select id="quick-account" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-                <option value="">All money (no account)</option>
-                {state.accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-      )}
-    </form>
-  );
-}
 
 // ======================================================================
 // Home / dashboard
@@ -360,7 +395,7 @@ function QuickAdd({ state, fmt, actions, autoFocus, onAdded }) {
 function HomeView({ state, fmt, actions }) {
   const key = currentMonth();
   const bud = budgetFor(state, key);
-  const t = totals(state);
+  const sums = totals(state);
   const monthIncome = inMonth(state.income, key).reduce((a, x) => a + x.amount, 0);
   const cats = byCategory(inMonth(state.expenses, key));
   const recent = [...state.expenses.map((e) => ({ ...e, kind: "expenses" })), ...state.income.map((i) => ({ ...i, kind: "income" }))]
@@ -372,52 +407,55 @@ function HomeView({ state, fmt, actions }) {
       <section className="hero-card">
         <p className="eyebrow">{monthLabel(key)}</p>
         <h1 className="h1 hero-q">
-          What did you <em>spend</em>?
+          {tx("What did you {spend}?", { spend: <em key="s">{t("spend")}</em> })}
         </h1>
         <QuickAdd state={state} fmt={fmt} actions={actions} />
       </section>
 
       <BudgetCard bud={bud} fmt={fmt} monthKeyStr={key} onOpen={() => actions.go("budget")} serial={state.expenses.length + state.income.length} />
 
+      <SafeCard state={state} fmt={fmt} actions={actions} />
+      <ComingUp state={state} fmt={fmt} actions={actions} max={4} />
+
       <div className="tiles">
-        <Tile label="Spending money" value={<Money value={t.available} fmt={fmt} />} hint="Income minus spending and savings" onClick={() => actions.go("income")} negative={t.available < 0} />
-        <Tile label="Savings" value={<Money value={t.saved} fmt={fmt} />} hint="Kept apart from spending" onClick={() => actions.go("savings")} kind="save" />
-        <Tile label="Income this month" value={<Money value={monthIncome} fmt={fmt} />} hint={`${inMonth(state.income, key).length} payment(s)`} onClick={() => actions.go("income")} kind="in" />
+        <Tile label={t("Spending money")} value={<Money value={sums.available} fmt={fmt} />} hint={t("Income minus spending and savings")} onClick={() => actions.go("income")} negative={sums.available < 0} />
+        <Tile label={t("Savings")} value={<Money value={sums.saved} fmt={fmt} />} hint={t("Kept apart from spending")} onClick={() => actions.go("savings")} kind="save" />
+        <Tile label={t("Income this month")} value={<Money value={monthIncome} fmt={fmt} />} hint={t("{n} payments", { n: fmt.digit(inMonth(state.income, key).length) })} onClick={() => actions.go("income")} kind="in" />
       </div>
 
       <section className="card">
         <div className="card-head">
-          <h2 className="h2">Where it went</h2>
+          <h2 className="h2">{t("Where it went")}</h2>
           <button className="link-btn" onClick={() => actions.go("spending")}>
-            All spending
+            {t("All spending")}
           </button>
         </div>
         {cats.length ? (
           <CategoryBars cats={cats} fmt={fmt} onPick={(id) => actions.go("spending", id)} />
         ) : (
-          <Empty text="Nothing spent this month yet. Type something like “lunch 250” above." />
+          <Empty text={t("Nothing spent this month yet. Type something like “lunch 250” above.")} />
         )}
       </section>
 
       <section className="card">
         <div className="card-head">
-          <h2 className="h2">Last 6 months</h2>
+          <h2 className="h2">{t("Last 6 months")}</h2>
         </div>
         <TrendChart state={state} fmt={fmt} />
       </section>
 
       <section className="card">
         <div className="card-head">
-          <h2 className="h2">Recent</h2>
+          <h2 className="h2">{t("Recent")}</h2>
         </div>
         {recent.length ? (
           <ul className="txn-list">
             {recent.map((r) => (
-              <TxnRow key={r.id} item={r} kind={r.kind} state={state} fmt={fmt} onClick={() => actions.setEditing({ kind: r.kind, item: r })} showDate />
+              <TxnRow key={r.id} item={r} kind={r.kind} state={state} fmt={fmt} onClick={() => actions.edit(r.kind, r)} showDate />
             ))}
           </ul>
         ) : (
-          <Empty text="Your expenses and income will show up here." />
+          <Empty text={t("Your expenses and income will show up here.")} />
         )}
       </section>
     </div>
@@ -430,7 +468,7 @@ function BudgetCard({ bud, fmt, monthKeyStr, onOpen, compact, serial = 0 }) {
   const isCurrent = monthKeyStr === currentMonth();
   const daysLeft = isCurrent ? daysInMonth(monthKeyStr) - new Date().getDate() + 1 : 0;
   const perDay = isCurrent && bud.left > 0 ? bud.left / daysLeft : 0;
-  const statusText = { ok: "On track", close: "Close to limit", over: "Over budget", empty: "No budget yet" }[status];
+  const statusText = { ok: t("On track"), close: t("Close to limit"), over: t("Over budget"), empty: t("No budget yet") }[status];
   const [y, m] = monthKeyStr.split("-");
   const serialNo = `${fmt.digit(y.slice(2))}·${fmt.digit(m)}·${fmt.digit(String(serial).padStart(4, "0"))}`;
 
@@ -438,60 +476,54 @@ function BudgetCard({ bud, fmt, monthKeyStr, onOpen, compact, serial = 0 }) {
     <section className={`note-card status-${status}`}>
       <Guilloche className="note-rosette spin-slow" />
       <div className="note-top">
-        <span className="note-kicker">{compact ? "Budget note" : "This month's budget"}</span>
+        <span className="note-kicker">{compact ? t("Budget note") : t("This month's budget")}</span>
         <span className="note-serial num">No. {serialNo}</span>
       </div>
       <div className="note-body">
-        <TakaTank ratio={ratioLeft} status={status} label={`${Math.round(ratioLeft * 100)}% of the budget left`} />
+        <TakaTank ratio={ratioLeft} status={status} label={t("{p}% of the budget left", { p: fmt.digit(Math.round(ratioLeft * 100)) })} />
         <div className="note-info">
           <span className={`status-pill s-${status}`}>{statusText}</span>
-          <p className="label">{bud.left >= 0 ? "Left to spend" : "Overspent by"}</p>
+          <p className="label">{bud.left >= 0 ? t("Left to spend") : t("Overspent by")}</p>
           <p className="big">
             <Money value={Math.abs(bud.left)} fmt={fmt} />
           </p>
           <p className="note-pct num">
-            {fmt.digit(Math.round(ratioLeft * 100))}% <span>left</span>
+            {fmt.digit(Math.round(ratioLeft * 100))}% <span>{t("left")}</span>
           </p>
           {perDay > 0 && (
             <p className="per-day">
               <Money value={Math.floor(perDay)} fmt={fmt} className="mid" />
               <span className="tiny muted">
                 {" "}
-                a day for {fmt.digit(daysLeft)} day{daysLeft === 1 ? "" : "s"}
+                {t(daysLeft === 1 ? "a day for {n} day" : "a day for {n} days", { n: fmt.digit(daysLeft) })}
               </span>
             </p>
           )}
         </div>
       </div>
       <p className="meter-caption">
-        <span className="num">{fmt(bud.spent)}</span> spent of <span className="num">{fmt(bud.total)}</span>
+        {tx("{a} spent of {b}", {
+          a: <span key="a" className="num">{fmt(bud.spent)}</span>,
+          b: <span key="b" className="num">{fmt(bud.total)}</span>,
+        })}
         {bud.mode === "percent" && (
           <span className="muted">
             {" "}
-            · from {bud.parts.length} payment{bud.parts.length === 1 ? "" : "s"}
-            {bud.capped ? " (capped)" : bud.floored ? " (minimum)" : ""}
+            · {t(bud.parts.length === 1 ? "from {n} payment" : "from {n} payments", { n: fmt.digit(bud.parts.length) })}
+            {bud.capped ? ` (${t("capped")})` : bud.floored ? ` (${t("minimum")})` : ""}
           </span>
         )}
       </p>
-      {bud.mode === "percent" && bud.total === 0 && <p className="note">Your budget grows when you add income. Add a payment and part of it pours into the ৳.</p>}
+      {bud.mode === "percent" && bud.total === 0 && <p className="note">{t("Your budget grows when you add income. Add a payment and part of it pours into the ৳.")}</p>}
       {onOpen && (
         <button className="link-btn" onClick={onOpen}>
-          Change how the budget works →
+          {t("Change how the budget works")} →
         </button>
       )}
     </section>
   );
 }
 
-function Tile({ label, value, hint, onClick, negative, kind = "" }) {
-  return (
-    <button className={`tile tile-${kind}`} onClick={onClick}>
-      <span className="label">{label}</span>
-      <span className={`tile-value num ${negative ? "neg" : ""}`}>{value}</span>
-      <span className="tiny muted">{hint}</span>
-    </button>
-  );
-}
 
 function CategoryBars({ cats, fmt, onPick }) {
   const total = cats.reduce((a, c) => a + c.amount, 0);
@@ -499,16 +531,16 @@ function CategoryBars({ cats, fmt, onPick }) {
   return (
     <ul className="cat-bars">
       {cats.map((c, i) => {
-        const Icon = CAT_ICONS[c.id] || CircleDot;
+        const Icon = catIcon(c.id);
         return (
           <li key={c.id} style={{ "--i": i }}>
             <button className="cat-row" onClick={() => onPick?.(c.id)}>
               <span className="cat-icon" aria-hidden>
                 <Icon size={16} />
               </span>
-              <span className="cat-name">{c.cat.name}</span>
+              <span className="cat-name">{t(c.cat.name)}</span>
               <span className="cat-amt num">{fmt(c.amount)}</span>
-              <span className="cat-pct num muted">{Math.round((c.amount / total) * 100)}%</span>
+              <span className="cat-pct num muted">{fmt.digit(Math.round((c.amount / total) * 100))}%</span>
               <span className="cat-track" aria-hidden>
                 <span style={{ width: `${(c.amount / max) * 100}%` }} />
               </span>
@@ -550,28 +582,28 @@ function TrendChart({ state, fmt }) {
     <div className="trend">
       <div className="legend">
         <span>
-          <i className="sw sw-in" /> Income
+          <i className="sw sw-in" /> {t("Income")}
         </span>
         <span>
-          <i className="sw sw-out" /> Spent
+          <i className="sw sw-out" /> {t("Spent")}
         </span>
         <span>
-          <i className="sw sw-bud" /> Budget
+          <i className="sw sw-bud" /> {t("Budget")}
         </span>
       </div>
       <p className="trend-readout">
         <strong>{monthLabel(s.key)}</strong>
         <span>
-          Income <b className="num">{fmt(s.income)}</b>
+          {t("Income")} <b className="num">{fmt(s.income)}</b>
         </span>
         <span>
-          Spent <b className="num">{fmt(s.spent)}</b>
+          {t("Spent")} <b className="num">{fmt(s.spent)}</b>
         </span>
         <span>
-          Budget <b className="num">{fmt(s.budget)}</b>
+          {t("Budget")} <b className="num">{fmt(s.budget)}</b>
         </span>
       </p>
-      <svg viewBox={`0 0 ${W} ${H}`} className="trend-svg" role="img" aria-label="Income, spending and budget for the last six months">
+      <svg viewBox={`0 0 ${W} ${H}`} className="trend-svg" role="img" aria-label={t("Income, spending and budget for the last six months")}>
         {[0.5, 1].map((f) => (
           <line key={f} x1={padL} x2={W - padR} y1={y(nice * f)} y2={y(nice * f)} className="grid" />
         ))}
@@ -612,11 +644,11 @@ function MonthNav({ value, onChange }) {
   const isCurrent = value === currentMonth();
   return (
     <div className="month-nav">
-      <button className="icon-btn" aria-label="Previous month" onClick={() => onChange(addMonths(value, -1))}>
+      <button className="icon-btn" aria-label={t("Previous month")} onClick={() => onChange(addMonths(value, -1))}>
         <ChevronLeft size={20} />
       </button>
       <span className="month-label">{monthLabel(value)}</span>
-      <button className="icon-btn" aria-label="Next month" onClick={() => onChange(addMonths(value, 1))} disabled={isCurrent}>
+      <button className="icon-btn" aria-label={t("Next month")} onClick={() => onChange(addMonths(value, 1))} disabled={isCurrent}>
         <ChevronRight size={20} />
       </button>
     </div>
@@ -636,38 +668,78 @@ function SpendingView({ state, fmt, actions, filter, setFilter }) {
   const shown = filter ? monthExp.filter((e) => e.category === filter) : monthExp;
   const total = shown.reduce((a, x) => a + x.amount, 0);
   const bud = budgetFor(state, key);
+  const [q, setQ] = useState("");
+  const query = q.trim().toLowerCase();
+  const found = query
+    ? [...state.expenses.map((e) => ({ ...e, kind: "expenses" })), ...state.income.map((i) => ({ ...i, kind: "income" }))]
+        .filter((x) => `${x.note || x.source || ""} ${CATEGORY_BY_ID[x.category]?.name || ""} ${t(CATEGORY_BY_ID[x.category]?.name || "")} ${x.amount}`.toLowerCase().includes(query))
+        .sort((a, b) => (a.date < b.date ? 1 : -1))
+    : [];
+  const undated = state.expenses.filter((e) => !validDate(e.date));
 
   return (
     <div className="stack">
       <div className="page-head">
-        <h1 className="h1">Spending</h1>
+        <h1 className="h1">{t("Spending")}</h1>
         <MonthNav value={key} onChange={setKey} />
       </div>
+
+      <label className="search">
+        <Search size={17} aria-hidden />
+        <input id="search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("Search every month")} aria-label={t("Search every month")} />
+      </label>
+      {query && (
+        <section className="card">
+          <div className="day-head">
+            <span>{t("{n} found", { n: fmt.digit(found.length) })}</span>
+            <span className="num">{fmt(found.reduce((a, x) => a + (x.kind === "income" ? 0 : x.amount), 0))} {t("spent")}</span>
+          </div>
+          {found.length ? (
+            <ul className="txn-list">
+              {found.slice(0, 60).map((x) => (
+                <TxnRow key={x.id} item={x} kind={x.kind} state={state} fmt={fmt} onClick={() => actions.edit(x.kind, x)} showDate />
+              ))}
+            </ul>
+          ) : (
+            <Empty text={t("Nothing matches.")} />
+          )}
+        </section>
+      )}
+      {undated.length > 0 && (
+        <section className="card">
+          <h2 className="h2">{t("These need a date")}</h2>
+          <ul className="txn-list">
+            {undated.map((e) => (
+              <TxnRow key={e.id} item={e} kind="expenses" state={state} fmt={fmt} onClick={() => actions.edit("expenses", e)} />
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="card">
         <div className="sum-row">
           <div>
-            <p className="label">{filter ? CATEGORY_BY_ID[filter].name : "Total spent"}</p>
+            <p className="label">{filter ? t(CATEGORY_BY_ID[filter]?.name || "Other") : t("Total spent")}</p>
             <p className="big">
               <Money value={total} fmt={fmt} />
             </p>
           </div>
           {!filter && bud.total > 0 && (
             <p className="muted right">
-              of <span className="num">{fmt(bud.total)}</span> budget
+              {tx("of {x} budget", { x: <span key="x" className="num">{fmt(bud.total)}</span> })}
             </p>
           )}
         </div>
         {cats.length > 0 && (
-          <div className="chips wrap" role="radiogroup" aria-label="Filter by category">
+          <div className="chips wrap" role="radiogroup" aria-label={t("Filter by category")}>
             <button className={`chip ${!filter ? "on" : ""}`} role="radio" aria-checked={!filter} onClick={() => setFilter(null)}>
-              All
+              {t("All")}
             </button>
             {cats.map((c) => {
-              const Icon = CAT_ICONS[c.id];
+              const Icon = catIcon(c.id);
               return (
                 <button key={c.id} role="radio" aria-checked={filter === c.id} className={`chip ${filter === c.id ? "on" : ""}`} onClick={() => setFilter(filter === c.id ? null : c.id)}>
-                  <Icon size={14} aria-hidden /> {c.cat.name} <span className="num muted">{fmt(c.amount)}</span>
+                  <Icon size={14} aria-hidden /> {t(c.cat.name)} <span className="num muted">{fmt(c.amount)}</span>
                 </button>
               );
             })}
@@ -677,7 +749,7 @@ function SpendingView({ state, fmt, actions, filter, setFilter }) {
 
       {!filter && cats.length > 0 && (
         <section className="card">
-          <h2 className="h2">By category</h2>
+          <h2 className="h2">{t("By category")}</h2>
           <CategoryBars cats={cats} fmt={fmt} onPick={setFilter} />
         </section>
       )}
@@ -692,13 +764,13 @@ function SpendingView({ state, fmt, actions, filter, setFilter }) {
               </div>
               <ul className="txn-list">
                 {items.map((e) => (
-                  <TxnRow key={e.id} item={e} kind="expenses" state={state} fmt={fmt} onClick={() => actions.setEditing({ kind: "expenses", item: e })} />
+                  <TxnRow key={e.id} item={e} kind="expenses" state={state} fmt={fmt} onClick={() => actions.edit("expenses", e)} />
                 ))}
               </ul>
             </div>
           ))
         ) : (
-          <Empty text={`No spending in ${monthLabel(key)}${filter ? " for this category" : ""}.`} />
+          <Empty text={t("No spending in {m}.", { m: monthLabel(key) })} />
         )}
       </section>
     </div>
@@ -707,9 +779,9 @@ function SpendingView({ state, fmt, actions, filter, setFilter }) {
 
 function TxnRow({ item, kind, state, fmt, onClick, showDate }) {
   const isIncome = kind === "income";
-  const Icon = isIncome ? ArrowDownLeft : CAT_ICONS[item.category] || CircleDot;
+  const Icon = isIncome ? ArrowDownLeft : catIcon(item.category);
   const acc = state.accounts.find((a) => a.id === item.accountId);
-  const sub = [isIncome ? "Income" : CATEGORY_BY_ID[item.category]?.name, acc?.name, showDate ? dayLabel(item.date) : null].filter(Boolean).join(" · ");
+  const sub = [isIncome ? t("Income") : t(CATEGORY_BY_ID[item.category]?.name || "Other"), item.qty && `${fmt.digit(item.qty.n)} ${t(item.qty.unit)}`, acc?.name, showDate ? dayLabel(item.date) : null].filter(Boolean).join(" · ");
   return (
     <li>
       <button className="txn" onClick={onClick}>
@@ -754,9 +826,10 @@ function IncomeView({ state, fmt, actions }) {
 
   const submit = (e) => {
     e.preventDefault();
-    if (amt <= 0) return setErr("Enter how much you got paid.");
-    actions.addIncome({ amount: amt, source: source.trim() || "Income", date, accountId: accountId || null }, counts);
-    stamp(e.currentTarget, `RECEIVED ${fmt(amt)}`, "in");
+    if (amt <= 0) return setErr(t("Enter how much you got paid."));
+    if (!validDate(date)) return setErr(t("Pick a date."));
+    actions.commit([{ kind: "income", amount: amt, note: source.trim(), date, accountId: accountId || null, countsToBudget: counts }]);
+    stamp(e.currentTarget, `${t("RECEIVED")} ${fmt(amt)}`, "in");
     rainInto(visible("[data-fx-tab=income]"), { count: 10 });
     setAmount("");
     setSource("");
@@ -766,49 +839,49 @@ function IncomeView({ state, fmt, actions }) {
   return (
     <div className="stack">
       <div className="page-head">
-        <h1 className="h1">Income</h1>
+        <h1 className="h1">{t("Income")}</h1>
       </div>
 
       <div className="tiles">
         <div className="tile static">
-          <span className="label">This month</span>
+          <span className="label">{t("This month")}</span>
           <span className="tile-value">
             <Money value={Math.round(thisMonth)} fmt={fmt} />
           </span>
         </div>
         <div className="tile static">
-          <span className="label">Monthly average</span>
+          <span className="label">{t("Monthly average")}</span>
           <span className="tile-value">
             <Money value={Math.round(avg)} fmt={fmt} />
           </span>
-          <span className="tiny muted">last 6 months</span>
+          <span className="tiny muted">{t("last 6 months")}</span>
         </div>
         <div className="tile static">
-          <span className="label">Best month</span>
+          <span className="label">{t("Best month")}</span>
           <span className="tile-value">
             <Money value={Math.round(best)} fmt={fmt} />
           </span>
-          <span className="tiny muted">last 6 months</span>
+          <span className="tiny muted">{t("last 6 months")}</span>
         </div>
       </div>
 
       <form className="card form" onSubmit={submit}>
-        <h2 className="h2">Add a payment</h2>
-        <p className="muted small">Salary, a client paying you, a gift, anything. Add it the day it lands.</p>
+        <h2 className="h2">{t("Add a payment")}</h2>
+        <p className="muted small">{t("Salary, a client paying you, a gift, anything. Add it the day it lands.")}</p>
         <div className="grid-2">
-          <Field label="Amount" id="inc-amount">
+          <Field label={t("Amount")} id="inc-amount">
             <MoneyInput id="inc-amount" symbol={fmt.symbol} value={amount} onChange={setAmount} />
           </Field>
-          <Field label="From" id="inc-source">
-            <input id="inc-source" value={source} onChange={(e) => setSource(e.target.value)} placeholder="Client, job, side project…" />
+          <Field label={t("From")} id="inc-source">
+            <input id="inc-source" value={source} onChange={(e) => setSource(e.target.value)} placeholder={t("Client, job, side project…")} />
           </Field>
-          <Field label="Date" id="inc-date">
+          <Field label={t("Date")} id="inc-date">
             <input id="inc-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           {state.accounts.length > 0 && (
-            <Field label="Into account (optional)" id="inc-acc">
+            <Field label={t("Into account (optional)")} id="inc-acc">
               <select id="inc-acc" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-                <option value="">No account</option>
+                <option value="">{t("No account")}</option>
                 {state.accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
@@ -822,16 +895,12 @@ function IncomeView({ state, fmt, actions }) {
           <label className="check">
             <input id="inc-counts" type="checkbox" checked={counts} onChange={(e) => setCounts(e.target.checked)} />
             <span>
-              Add <b>{b.percent}%</b> to my budget
+              {tx("Add {p} to my budget", { p: <b key="p">{fmt.digit(b.percent)}%</b> })}
               {amt > 0 && counts && (
                 <>
                   {" "}
                   = <b className="num">{fmt(share)}</b>
-                  {spread > 1 && (
-                    <>
-                      , <span className="num">{fmt(share / spread)}</span>/month for {spread} months
-                    </>
-                  )}
+                  {spread > 1 && <>, {t("{x} a month for {n} months", { x: fmt(share / spread), n: fmt.digit(spread) })}</>}
                 </>
               )}
             </span>
@@ -839,17 +908,17 @@ function IncomeView({ state, fmt, actions }) {
         )}
         {err && <p className="field-error">{err}</p>}
         <button className="btn primary" type="submit">
-          Add income
+          {t("Add income")}
         </button>
       </form>
 
       <section className="card">
-        <h2 className="h2">All income</h2>
+        <h2 className="h2">{t("All income")}</h2>
         {months.length ? (
           months.map((m) => (
             <div key={m} className="day-group">
               <div className="day-head">
-                <span>{monthLabel(m)}</span>
+                <span>{validDate(`${m}-01`) ? monthLabel(m) : t("No date")}</span>
                 <span className="num">{fmt(byMonth[m].reduce((a, x) => a + x.amount, 0))}</span>
               </div>
               <ul className="txn-list">
@@ -857,7 +926,7 @@ function IncomeView({ state, fmt, actions }) {
                   .sort((a, c) => (a.date < c.date ? 1 : -1))
                   .map((i) => (
                     <li key={i.id}>
-                      <button className="txn" onClick={() => actions.setEditing({ kind: "income", item: i })}>
+                      <button className="txn" onClick={() => actions.edit("income", i)}>
                         <span className="cat-icon is-in" aria-hidden>
                           <ArrowDownLeft size={16} />
                         </span>
@@ -865,7 +934,7 @@ function IncomeView({ state, fmt, actions }) {
                           <span className="txn-title">{i.source}</span>
                           <span className="tiny muted">
                             {dayLabel(i.date)}
-                            {b.mode === "percent" && (i.budgetPct ? ` · ${fmt((i.amount * i.budgetPct) / 100)} to budget (${i.budgetPct}%${i.spread > 1 ? ` over ${i.spread} mo` : ""})` : " · not in budget")}
+                            {b.mode === "percent" && ` · ${i.budgetPct ? t("{x} to budget", { x: `${fmt((i.amount * i.budgetPct) / 100)} (${fmt.digit(i.budgetPct)}%)` }) : t("not in budget")}`}
                           </span>
                         </span>
                         <span className="num txn-amt pos">{fmt(i.amount, { sign: true })}</span>
@@ -876,7 +945,7 @@ function IncomeView({ state, fmt, actions }) {
             </div>
           ))
         ) : (
-          <Empty text="No income yet. Add your first payment above." />
+          <Empty text={t("No income yet. Add your first payment above.")} />
         )}
       </section>
     </div>
@@ -898,7 +967,7 @@ function BudgetView({ state, fmt, actions }) {
 
   const applyAll = () => {
     actions.update((s) => ({ ...s, income: s.income.map((i) => (i.budgetPct ? { ...i, budgetPct: num(b.percent), spread } : i)) }));
-    actions.notify("Updated all past income to the new rule");
+    actions.notify(t("Updated all past income to the new rule"));
   };
 
   const history = Array.from({ length: 6 }, (_, i) => addMonths(currentMonth(), -i)).map((k) => ({ key: k, ...budgetFor(state, k) }));
@@ -906,76 +975,73 @@ function BudgetView({ state, fmt, actions }) {
   return (
     <div className="stack">
       <div className="page-head">
-        <h1 className="h1">Budget</h1>
+        <h1 className="h1">{t("Budget")}</h1>
         <MonthNav value={key} onChange={setKey} />
       </div>
 
       <BudgetCard bud={bud} fmt={fmt} monthKeyStr={key} compact />
 
       <section className="card form">
-        <h2 className="h2">How your budget is set</h2>
-        <div className="mode-pick" role="radiogroup" aria-label="Budget type">
+        <h2 className="h2">{t("How your budget is set")}</h2>
+        <div className="mode-pick" role="radiogroup" aria-label={t("Budget type")}>
           <button role="radio" aria-checked={b.mode === "fixed"} className={`mode ${b.mode === "fixed" ? "on" : ""}`} onClick={() => setB({ mode: "fixed" })}>
-            <strong>Same amount every month</strong>
-            <span>Best if you get a regular salary.</span>
+            <strong>{t("Same amount every month")}</strong>
+            <span>{t("Best if you get a regular salary.")}</span>
           </button>
           <button role="radio" aria-checked={b.mode === "percent"} className={`mode ${b.mode === "percent" ? "on" : ""}`} onClick={() => setB({ mode: "percent" })}>
-            <strong>Grows with what I earn</strong>
-            <span>Best for freelance or irregular pay. A share of every payment becomes budget.</span>
+            <strong>{t("Grows with what I earn")}</strong>
+            <span>{t("Best for freelance or irregular pay. A share of every payment becomes budget.")}</span>
           </button>
         </div>
 
         {b.mode === "fixed" ? (
-          <Field label="Monthly budget" id="b-fixed">
+          <Field label={t("Monthly budget")} id="b-fixed">
             <MoneyInput id="b-fixed" symbol={fmt.symbol} value={b.fixedAmount} onChange={(v) => setB({ fixedAmount: v })} />
           </Field>
         ) : (
           <>
-            <Field label={`Share of each payment that goes to budget: ${b.percent}%`} id="b-pct">
+            <Field label={t("Share of each payment that goes to budget: {p}%", { p: fmt.digit(b.percent) })} id="b-pct">
               <input id="b-pct" type="range" min="5" max="100" step="5" value={b.percent} onChange={(e) => setB({ percent: Number(e.target.value) })} />
             </Field>
-            <Field label="Spread each payment over" id="b-spread">
+            <Field label={t("Spread each payment over")} id="b-spread">
               <div className="seg seg-wide" role="radiogroup" id="b-spread">
                 {[1, 2, 3, 6].map((n) => (
                   <button key={n} type="button" role="radio" aria-checked={spread === n} className={spread === n ? "on" : ""} onClick={() => setB({ spreadMonths: n })}>
-                    {n === 1 ? "Same month" : `${n} months`}
+                    {n === 1 ? t("Same month") : t("{n} months", { n: fmt.digit(n) })}
                   </button>
                 ))}
               </div>
             </Field>
             <div className="grid-2">
-              <Field label="Never less than (optional)" id="b-min">
-                <MoneyInput id="b-min" symbol={fmt.symbol} value={b.min} onChange={(v) => setB({ min: v })} placeholder="No minimum" />
+              <Field label={t("Never less than (optional)")} id="b-min">
+                <MoneyInput id="b-min" symbol={fmt.symbol} value={b.min} onChange={(v) => setB({ min: v })} placeholder={t("No minimum")} />
               </Field>
-              <Field label="Never more than (optional)" id="b-max">
-                <MoneyInput id="b-max" symbol={fmt.symbol} value={b.max} onChange={(v) => setB({ max: v })} placeholder="No limit" />
+              <Field label={t("Never more than (optional)")} id="b-max">
+                <MoneyInput id="b-max" symbol={fmt.symbol} value={b.max} onChange={(v) => setB({ max: v })} placeholder={t("No limit")} />
               </Field>
             </div>
             <div className="example">
-              <p className="label">Example</p>
+              <p className="label">{t("Example")}</p>
               <p>
-                You get paid <b className="num">{fmt(example)}</b>. <b className="num">{fmt(exShare)}</b> goes to your budget
-                {spread > 1 ? (
-                  <>
-                    , as <b className="num">{fmt(exShare / spread)}</b> a month for {spread} months
-                  </>
-                ) : (
-                  " for that month"
+                {t(
+                  spread > 1
+                    ? "You get paid {a}. {b} goes to your budget, as {c} a month for {n} months. The other {d} stays as spending money you can save or keep as a buffer."
+                    : "You get paid {a}. {b} goes to your budget for that month. The other {d} stays as spending money you can save or keep as a buffer.",
+                  { a: fmt(example), b: fmt(exShare), c: fmt(exShare / spread), n: fmt.digit(spread), d: fmt(example - exShare) }
                 )}
-                . The other <b className="num">{fmt(example - exShare)}</b> stays as spending money you can save or keep as a buffer.
               </p>
               {(b.min !== "" || b.max !== "") && (
                 <p className="muted small">
-                  {b.min !== "" && `If payments add up to less than ${fmt(num(b.min))} in a month, your budget is still ${fmt(num(b.min))}. `}
-                  {b.max !== "" && `It never goes above ${fmt(num(b.max))}, even in a big month.`}
+                  {b.min !== "" && `${t("If payments add up to less than {x} in a month, your budget is still {x}.", { x: fmt(num(b.min)) })} `}
+                  {b.max !== "" && t("It never goes above {x}, even in a big month.", { x: fmt(num(b.max)) })}
                 </p>
               )}
             </div>
             {outdated && (
               <div className="note">
-                Changes apply to new income. Past payments keep the rule they were added with.{" "}
+                {t("Changes apply to new income. Past payments keep the rule they were added with.")}{" "}
                 <button className="link-btn" onClick={applyAll}>
-                  Apply new rule to all past income
+                  {t("Apply new rule to all past income")}
                 </button>
               </div>
             )}
@@ -985,7 +1051,7 @@ function BudgetView({ state, fmt, actions }) {
 
       {bud.mode === "percent" && (
         <section className="card">
-          <h2 className="h2">Where {monthLabel(key)}'s budget comes from</h2>
+          <h2 className="h2">{t("Where the {m} budget comes from", { m: monthLabel(key) })}</h2>
           {bud.parts.length ? (
             <ul className="txn-list">
               {bud.parts.map((p) => (
@@ -993,7 +1059,7 @@ function BudgetView({ state, fmt, actions }) {
                   <span className="txn-main">
                     <span className="txn-title">{p.income.source}</span>
                     <span className="tiny muted">
-                      {fmt(p.income.amount)} on {dayLabel(p.income.date)} · {p.pct}%{p.spread > 1 ? `, month ${p.offset + 1} of ${p.spread}` : ""}
+                      {fmt(p.income.amount)} · {dayLabel(p.income.date)} · {fmt.digit(p.pct)}%{p.spread > 1 ? ` · ${t("month {a} of {b}", { a: fmt.digit(p.offset + 1), b: fmt.digit(p.spread) })}` : ""}
                     </span>
                   </span>
                   <span className="num">{fmt(p.share, { sign: true })}</span>
@@ -1002,28 +1068,28 @@ function BudgetView({ state, fmt, actions }) {
               {(bud.capped || bud.floored) && (
                 <li className="src-row">
                   <span className="txn-main">
-                    <span className="txn-title">{bud.capped ? "Capped at your maximum" : "Raised to your minimum"}</span>
+                    <span className="txn-title">{bud.capped ? t("Capped at your maximum") : t("Raised to your minimum")}</span>
                   </span>
                   <span className="num">{fmt(bud.total - bud.raw, { sign: true })}</span>
                 </li>
               )}
             </ul>
           ) : (
-            <Empty text={bud.floored ? `No income counted this month, so your minimum of ${fmt(bud.total)} applies.` : "No income counted toward this month yet."} />
+            <Empty text={bud.floored ? t("No income counted this month, so your minimum of {x} applies.", { x: fmt(bud.total) }) : t("No income counted toward this month yet.")} />
           )}
         </section>
       )}
 
       <section className="card">
-        <h2 className="h2">Past months</h2>
+        <h2 className="h2">{t("Past months")}</h2>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Month</th>
-                <th className="r">Budget</th>
-                <th className="r">Spent</th>
-                <th className="r">Left</th>
+                <th>{t("Month")}</th>
+                <th className="r">{t("Budget")}</th>
+                <th className="r">{t("Spent")}</th>
+                <th className="r">{t("Left")}</th>
               </tr>
             </thead>
             <tbody>
@@ -1047,28 +1113,29 @@ function BudgetView({ state, fmt, actions }) {
 // Savings
 // ======================================================================
 function SavingsView({ state, fmt, actions }) {
-  const t = totals(state);
+  const sums = totals(state);
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const [err, setErr] = useState("");
+  const [goalId, setGoalId] = useState("");
   const [editGoal, setEditGoal] = useState(false);
   const goal = num(state.settings.savingsGoal);
-  const pct = goal > 0 ? Math.min(100, (t.saved / goal) * 100) : 0;
+  const pct = goal > 0 ? Math.min(100, (sums.saved / goal) * 100) : 0;
   const thisMonth = inMonth(state.savings, currentMonth()).reduce((a, x) => a + x.amount, 0);
   const btnIn = useRef(null);
   const btnOut = useRef(null);
-  const coins = goal > 0 ? Math.round((Math.min(t.saved, goal) / goal) * 14) : Math.min(14, Math.ceil(Math.log2(Math.max(1, t.saved / 1000) + 1) * 2));
+  const coins = goal > 0 ? Math.round((Math.min(sums.saved, goal) / goal) * 14) : Math.min(14, Math.ceil(Math.log2(Math.max(1, sums.saved / 1000) + 1) * 2));
 
   const move = (dir) => {
     const amt = num(amount);
-    if (amt <= 0) return setErr("Enter an amount first.");
-    if (dir < 0 && amt > t.saved) return setErr(`You only have ${fmt(t.saved)} in savings.`);
-    actions.update((s) => ({ ...s, savings: [{ id: uid(), amount: amt * dir, note: note.trim(), date: today() }, ...s.savings] }));
-    actions.notify(dir > 0 ? `${fmt(amt)} moved to savings` : `${fmt(amt)} taken out of savings`);
+    if (amt <= 0) return setErr(t("Enter an amount first."));
+    if (dir < 0 && amt > sums.saved) return setErr(t("You only have {x} in savings.", { x: fmt(sums.saved) }));
+    actions.update((s) => ({ ...s, savings: [{ id: uid(), amount: amt * dir, note: note.trim(), date: today(), ...(goalId ? { goalId } : {}) }, ...s.savings] }));
+    actions.notify(t(dir > 0 ? "{x} moved to savings" : "{x} taken out of savings", { x: fmt(amt) }));
     const pot = visible("[data-fx=savings]");
     if (dir > 0) {
       flyCoins(btnIn.current, pot, { count: 9 });
-      if (goal > 0 && t.saved < goal && t.saved + amt >= goal) setTimeout(() => burst(pot, { count: 36 }), 900);
+      if (goal > 0 && sums.saved < goal && sums.saved + amt >= goal) setTimeout(() => burst(pot, { count: 36 }), 900);
     } else {
       flyCoins(pot, btnOut.current, { count: 5, kind: "pink" });
     }
@@ -1080,22 +1147,22 @@ function SavingsView({ state, fmt, actions }) {
   return (
     <div className="stack">
       <div className="page-head">
-        <h1 className="h1">Savings</h1>
+        <h1 className="h1">{t("Savings")}</h1>
       </div>
 
       <section className="card savings-hero">
-        <CoinStack count={t.saved > 0 ? Math.max(1, coins) : 0} />
-        <p className="label">Saved so far</p>
+        <CoinStack count={sums.saved > 0 ? Math.max(1, coins) : 0} />
+        <p className="label">{t("Saved so far")}</p>
         <p className="huge">
-          <Money value={t.saved} fmt={fmt} />
+          <Money value={sums.saved} fmt={fmt} />
         </p>
         <p className="muted small">
           {thisMonth !== 0 ? (
             <>
-              <span className="num">{fmt(thisMonth, { sign: true })}</span> this month ·{" "}
+              <span className="num">{fmt(thisMonth, { sign: true })}</span> {t("this month")} ·{" "}
             </>
           ) : null}
-          Spending money: <span className="num">{fmt(t.available)}</span>
+          {t("Spending money")}: <span className="num">{fmt(sums.available)}</span>
         </p>
         {goal > 0 && !editGoal && (
           <div className="goal">
@@ -1103,27 +1170,27 @@ function SavingsView({ state, fmt, actions }) {
               <span style={{ width: `${pct}%` }} />
             </div>
             <p className="meter-caption">
-              <span className="num">{Math.round(pct)}%</span> of your <span className="num">{fmt(goal)}</span> goal ·{" "}
+              {tx("{p} of your {x} goal", { p: <span key="p" className="num">{fmt.digit(Math.round(pct))}%</span>, x: <span key="x" className="num">{fmt(goal)}</span> })} ·{" "}
               <button className="link-btn" onClick={() => setEditGoal(true)}>
-                Change goal
+                {t("Change goal")}
               </button>
             </p>
           </div>
         )}
         {(goal <= 0 || editGoal) && (
           <div className="goal-edit">
-            <Field label="Savings goal (optional)" id="s-goal">
+            <Field label={t("Savings goal (optional)")} id="s-goal">
               <MoneyInput
                 id="s-goal"
                 symbol={fmt.symbol}
                 value={state.settings.savingsGoal}
                 onChange={(v) => actions.update((s) => ({ ...s, settings: { ...s.settings, savingsGoal: v } }))}
-                placeholder="e.g. 100000"
+                placeholder={t("e.g. {x}", { x: fmt.digit(100000) })}
               />
             </Field>
             {editGoal && (
               <button className="btn" onClick={() => setEditGoal(false)}>
-                Done
+                {t("Done")}
               </button>
             )}
           </div>
@@ -1131,21 +1198,33 @@ function SavingsView({ state, fmt, actions }) {
       </section>
 
       <section className="card form">
-        <h2 className="h2">Move money</h2>
-        <p className="muted small">Savings is one pot, separate from the money you spend. It is not linked to any bank or bKash account.</p>
+        <h2 className="h2">{t("Move money")}</h2>
+        <p className="muted small">{t("Savings is one pot, separate from the money you spend. It is not linked to any bank or bKash account.")}</p>
         <div className="grid-2">
-          <Field label="Amount" id="s-amount">
+          <Field label={t("Amount")} id="s-amount">
             <MoneyInput id="s-amount" symbol={fmt.symbol} value={amount} onChange={setAmount} />
           </Field>
-          <Field label="Note (optional)" id="s-note">
-            <input id="s-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Emergency fund, new laptop…" />
+          <Field label={t("Note (optional)")} id="s-note">
+            <input id="s-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("Emergency fund, new laptop…")} />
           </Field>
         </div>
-        {t.available > 0 && (
-          <div className="chips">
+        {state.goals.length > 0 && (
+          <Field label={t("For a goal (optional)")} id="s-goal-for">
+            <select id="s-goal-for" value={goalId} onChange={(e) => setGoalId(e.target.value)}>
+              <option value="">{t("General savings")}</option>
+              {state.goals.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {sums.available > 0 && (
+          <div className="chips wrap">
             {[10, 20, 30, 50].map((p) => (
-              <button key={p} type="button" className="chip" onClick={() => setAmount(String(Math.round((t.available * p) / 100)))}>
-                {p}% of spending money
+              <button key={p} type="button" className="chip" onClick={() => setAmount(String(Math.round((sums.available * p) / 100)))}>
+                {t("{p}% of spending money", { p: fmt.digit(p) })}
               </button>
             ))}
           </div>
@@ -1153,16 +1232,16 @@ function SavingsView({ state, fmt, actions }) {
         {err && <p className="field-error">{err}</p>}
         <div className="btn-row">
           <button className="btn primary" onClick={() => move(1)} ref={btnIn}>
-            <ArrowDownLeft size={16} aria-hidden /> Put in savings
+            <ArrowDownLeft size={16} aria-hidden /> {t("Put in savings")}
           </button>
           <button className="btn" onClick={() => move(-1)} ref={btnOut}>
-            <ArrowUpRight size={16} aria-hidden /> Take out
+            <ArrowUpRight size={16} aria-hidden /> {t("Take out")}
           </button>
         </div>
       </section>
 
       <section className="card">
-        <h2 className="h2">History</h2>
+        <h2 className="h2">{t("History")}</h2>
         {state.savings.length ? (
           <ul className="txn-list">
             {[...state.savings]
@@ -1173,18 +1252,21 @@ function SavingsView({ state, fmt, actions }) {
                     {s.amount > 0 ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
                   </span>
                   <span className="txn-main">
-                    <span className="txn-title">{s.note || (s.amount > 0 ? "Added to savings" : "Taken out")}</span>
+                    <span className="txn-title">{s.note || (s.amount > 0 ? t("Added to savings") : t("Taken out"))}</span>
                     <span className="tiny muted">{dayLabel(s.date)}</span>
                   </span>
                   <span className="num">{fmt(s.amount, { sign: true })}</span>
-                  <button className="icon-btn sm" aria-label="Delete" onClick={() => actions.remove("savings", s.id)}>
+                  <button className="icon-btn sm" aria-label={t("Edit")} onClick={() => actions.edit("savings", s)}>
+                    <Pencil size={15} />
+                  </button>
+                  <button className="icon-btn sm" aria-label={t("Delete")} onClick={() => actions.remove("savings", s.id)}>
                     <Trash2 size={15} />
                   </button>
                 </li>
               ))}
           </ul>
         ) : (
-          <Empty text="Nothing saved yet. Move some money in when you get paid." />
+          <Empty text={t("Nothing saved yet. Move some money in when you get paid.")} />
         )}
       </section>
     </div>
@@ -1207,41 +1289,75 @@ function AccountsView({ state, fmt, actions }) {
     e.preventDefault();
     if (!name.trim()) return;
     actions.update((s) => ({ ...s, accounts: [...s.accounts, { id: uid(), name: name.trim(), opening: num(bal) }] }));
-    actions.notify(`${name.trim()} added`);
+    actions.notify(t("{x} added", { x: name.trim() }));
     setName("");
     setBal("");
   };
 
+  const [gap, setGap] = useState(null); // { acc, diff }: the counted amount is different from what Taka expected
   const setBalance = (acc) => {
-    const diff = num(editVal) - accountBalance(state, acc);
+    const diff = Math.round((num(editVal) - accountBalance(state, acc)) * 100) / 100;
+    if (!diff) return setEditId(null);
+    setGap({ acc, diff });
+  };
+  const correct = ({ acc, diff }) => {
     actions.update((s) => ({ ...s, accounts: s.accounts.map((a) => (a.id === acc.id ? { ...a, opening: num(a.opening) + diff } : a)) }));
     setEditId(null);
-    actions.notify(`${acc.name} updated`);
+    setGap(null);
+    actions.notify(t("{x} updated", { x: acc.name }));
+  };
+  const logGap = ({ acc, diff }) => {
+    actions.commit([
+      diff < 0
+        ? { kind: "expense", amount: -diff, category: "other", note: t("Forgotten spending"), date: today(), accountId: acc.id }
+        : { kind: "income", amount: diff, note: t("Forgotten income"), date: today(), accountId: acc.id },
+    ]);
+    setEditId(null);
+    setGap(null);
   };
 
+  const [mv, setMv] = useState({ from: "", to: "", amount: "", fee: "" });
+  const [mvErr, setMvErr] = useState("");
+  const move = (e) => {
+    e.preventDefault();
+    if (num(mv.amount) <= 0) return setMvErr(t("Enter an amount first."));
+    if (!mv.from || !mv.to || mv.from === mv.to) return setMvErr(t("Pick two different accounts."));
+    const list = [{ kind: "transfer", amount: num(mv.amount), from: mv.from, to: mv.to, date: today(), note: "" }];
+    if (num(mv.fee) > 0) list.push({ kind: "expense", amount: num(mv.fee), category: "fees", note: t("Transfer fee"), date: today(), accountId: mv.from });
+    actions.commit(list);
+    setMv({ from: "", to: "", amount: "", fee: "" });
+    setMvErr("");
+  };
+  const accName = (id) => state.accounts.find((a) => a.id === id)?.name || "?";
+
   const del = (acc) => {
+    const free = (l, k = "accountId") => l.map((x) => (x[k] === acc.id ? { ...x, [k]: null } : x));
     actions.update((s) => ({
       ...s,
       accounts: s.accounts.filter((a) => a.id !== acc.id),
-      expenses: s.expenses.map((e) => (e.accountId === acc.id ? { ...e, accountId: null } : e)),
-      income: s.income.map((i) => (i.accountId === acc.id ? { ...i, accountId: null } : i)),
+      expenses: free(s.expenses),
+      income: free(s.income),
+      planEntries: free(s.planEntries),
+      bills: free(s.bills),
+      loans: free(s.loans).map((l) => ({ ...l, repayments: free(l.repayments || []) })),
+      transfers: free(free(s.transfers, "from"), "to"),
     }));
     setConfirmDel(null);
-    actions.notify(`${acc.name} removed`);
+    actions.notify(t("{x} removed", { x: acc.name }));
   };
 
   return (
     <div className="stack">
       <div className="page-head">
-        <h1 className="h1">Accounts</h1>
+        <h1 className="h1">{t("Accounts")}</h1>
       </div>
-      <p className="muted lead">Optional. Keep track of how much is in your bank, bKash, cash and so on. When you add an expense you can pick which account it came from, or leave it as “all money”.</p>
+      <p className="muted lead">{t("Optional. Keep track of how much is in your bank, bKash, cash and so on. When you add an expense you can pick which account it came from, or leave it as “all money”.")}</p>
 
       {rows.length > 0 && (
         <section className="card">
           <div className="sum-row">
             <div>
-              <p className="label">In all accounts</p>
+              <p className="label">{t("In all accounts")}</p>
               <p className="big">
                 <Money value={total} fmt={fmt} />
               </p>
@@ -1255,13 +1371,13 @@ function AccountsView({ state, fmt, actions }) {
                 </span>
                 <span className="txn-main">
                   <span className="txn-title">{a.name}</span>
-                  <span className="tiny muted">{total > 0 ? `${Math.round((a.balance / total) * 100)}% of your money` : ""}</span>
+                  <span className="tiny muted">{total > 0 ? t("{p}% of your money", { p: fmt.digit(Math.round((a.balance / total) * 100)) }) : ""}</span>
                 </span>
                 {editId === a.id ? (
                   <span className="acc-edit">
                     <MoneyInput id={`acc-${a.id}`} symbol={fmt.symbol} value={editVal} onChange={setEditVal} autoFocus />
                     <button className="btn primary sm" onClick={() => setBalance(a)}>
-                      Save
+                      {t("Save")}
                     </button>
                   </span>
                 ) : (
@@ -1274,11 +1390,11 @@ function AccountsView({ state, fmt, actions }) {
                         setEditVal(String(Math.round(a.balance * 100) / 100));
                       }}
                     >
-                      Update
+                      {t("Count it")}
                     </button>
                     {confirmDel === a.id ? (
                       <button className="btn danger sm" onClick={() => del(a)}>
-                        Remove?
+                        {t("Remove?")}
                       </button>
                     ) : (
                       <button className="icon-btn sm" aria-label={`Remove ${a.name}`} onClick={() => setConfirmDel(a.id)}>
@@ -1287,365 +1403,98 @@ function AccountsView({ state, fmt, actions }) {
                     )}
                   </>
                 )}
+                {gap?.acc.id === a.id && editId === a.id && (
+                  <div className="gap-box">
+                    <p>{t(gap.diff < 0 ? "{x} is missing. Did you spend it and forget?" : "There is {x} extra. Money you forgot to add?", { x: fmt(Math.abs(gap.diff)) })}</p>
+                    <div className="btn-row">
+                      <button className="btn primary sm" onClick={() => logGap(gap)}>
+                        {gap.diff < 0 ? t("Yes, add as spending") : t("Yes, add as income")}
+                      </button>
+                      <button className="btn sm" onClick={() => correct(gap)}>
+                        {t("No, just fix the balance")}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
         </section>
       )}
 
+      {state.accounts.length > 1 && (
+        <form className="card form" onSubmit={move}>
+          <h2 className="h2">{t("Move between accounts")}</h2>
+          <p className="muted small">{t("Cash out, cash in or a bank transfer. This is not spending. Only the fee is.")}</p>
+          <div className="grid-2">
+            {["from", "to"].map((k) => (
+              <Field key={k} label={k === "from" ? t("From") : t("To")} id={`mv-${k}`}>
+                <select id={`mv-${k}`} value={mv[k]} onChange={(e) => setMv({ ...mv, [k]: e.target.value })}>
+                  <option value="">{t("Choose")}</option>
+                  {state.accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            ))}
+            <Field label={t("Amount")} id="mv-amount">
+              <MoneyInput id="mv-amount" symbol={fmt.symbol} value={mv.amount} onChange={(v) => setMv({ ...mv, amount: v })} />
+            </Field>
+            <Field label={t("Fee (optional)")} id="mv-fee">
+              <MoneyInput id="mv-fee" symbol={fmt.symbol} value={mv.fee} onChange={(v) => setMv({ ...mv, fee: v })} />
+            </Field>
+          </div>
+          {mvErr && <p className="field-error">{mvErr}</p>}
+          <button className="btn primary" type="submit">
+            {t("Move")}
+          </button>
+          {state.transfers.length > 0 && (
+            <ul className="txn-list">
+              {[...state.transfers]
+                .sort((a, b) => (a.date < b.date ? 1 : -1))
+                .slice(0, 8)
+                .map((x) => (
+                  <li key={x.id} className="src-row">
+                    <span className="txn-main">
+                      <span className="txn-title">
+                        {accName(x.from)} <ArrowRight size={13} aria-hidden /> {accName(x.to)}
+                      </span>
+                      <span className="tiny muted">{dayLabel(x.date)}</span>
+                    </span>
+                    <span className="num">{fmt(x.amount)}</span>
+                    <button type="button" className="icon-btn sm" aria-label={t("Delete")} onClick={() => actions.remove("transfers", x.id)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          )}
+        </form>
+      )}
+
       <form className="card form" onSubmit={add}>
-        <h2 className="h2">Add an account</h2>
+        <h2 className="h2">{t("Add an account")}</h2>
         <div className="grid-2">
-          <Field label="Name" id="acc-name">
-            <input id="acc-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Bank, bKash, Nagad, Cash…" />
+          <Field label={t("Name")} id="acc-name">
+            <input id="acc-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Bank, bKash, Nagad, Cash…")} />
           </Field>
-          <Field label="How much is in it now" id="acc-bal">
+          <Field label={t("How much is in it now")} id="acc-bal">
             <MoneyInput id="acc-bal" symbol={fmt.symbol} value={bal} onChange={setBal} />
           </Field>
         </div>
         <button className="btn primary" type="submit" disabled={!name.trim()}>
-          Add account
+          {t("Add account")}
         </button>
       </form>
     </div>
   );
 }
 
-// ======================================================================
-// Shared bits
-// ======================================================================
-function Field({ label, id, children }) {
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      {children}
-    </div>
-  );
-}
 
-function MoneyInput({ id, symbol, value, onChange, placeholder = "0", autoFocus }) {
-  return (
-    <div className="money-input">
-      <span aria-hidden>{symbol}</span>
-      <input id={id} inputMode="decimal" value={value} autoFocus={autoFocus} placeholder={placeholder} onChange={(e) => onChange(e.target.value.replace(/[^\d.,]/g, ""))} />
-    </div>
-  );
-}
 
-function Empty({ text }) {
-  return <p className="empty">{text}</p>;
-}
 
-function Modal({ title, onClose, children }) {
-  useEffect(() => {
-    const k = (e) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
-  return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
-        <div className="modal-head">
-          <h2 className="h2">{title}</h2>
-          <button className="icon-btn" aria-label="Close" onClick={onClose}>
-            <X size={20} />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
 
-function EditModal({ state, fmt, editing, onSave, onDelete, onClose }) {
-  const { kind, item } = editing;
-  const isIncome = kind === "income";
-  const [f, setF] = useState({ ...item, amount: String(item.amount), accountId: item.accountId || "" });
-  const [confirm, setConfirm] = useState(false);
-  const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
-  const save = (e) => {
-    e.preventDefault();
-    const { kind: _k, ...rest } = f;
-    onSave(kind, { ...rest, amount: num(f.amount), accountId: f.accountId || null });
-  };
-  return (
-    <Modal title={isIncome ? "Edit income" : "Edit expense"} onClose={onClose}>
-      <form className="form" onSubmit={save}>
-        <Field label="Amount" id="e-amount">
-          <MoneyInput id="e-amount" symbol={fmt.symbol} value={f.amount} onChange={set("amount")} />
-        </Field>
-        <Field label={isIncome ? "From" : "Note"} id="e-note">
-          <input id="e-note" value={isIncome ? f.source : f.note} onChange={(e) => set(isIncome ? "source" : "note")(e.target.value)} />
-        </Field>
-        {!isIncome && (
-          <Field label="Category" id="e-cat">
-            <select id="e-cat" value={f.category} onChange={(e) => set("category")(e.target.value)}>
-              {CATEGORIES.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        )}
-        <div className="grid-2">
-          <Field label="Date" id="e-date">
-            <input id="e-date" type="date" value={f.date} onChange={(e) => set("date")(e.target.value)} />
-          </Field>
-          {state.accounts.length > 0 && (
-            <Field label="Account" id="e-acc">
-              <select id="e-acc" value={f.accountId} onChange={(e) => set("accountId")(e.target.value)}>
-                <option value="">All money (no account)</option>
-                {state.accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          )}
-        </div>
-        {isIncome && state.settings.budget.mode === "percent" && (
-          <label className="check">
-            <input id="e-counts" type="checkbox" checked={!!f.budgetPct} onChange={(e) => set("budgetPct")(e.target.checked ? num(state.settings.budget.percent) || 50 : 0)} />
-            <span>Counts toward my budget{f.budgetPct ? ` (${f.budgetPct}%)` : ""}</span>
-          </label>
-        )}
-        <div className="btn-row">
-          <button className="btn primary" type="submit">
-            Save
-          </button>
-          {confirm ? (
-            <button type="button" className="btn danger" onClick={() => onDelete(kind, item.id)}>
-              Yes, delete
-            </button>
-          ) : (
-            <button type="button" className="btn" onClick={() => setConfirm(true)}>
-              <Trash2 size={15} aria-hidden /> Delete
-            </button>
-          )}
-        </div>
-      </form>
-    </Modal>
-  );
-}
 
-function SettingsModal({ state, setState, onClose, notify }) {
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [importText, setImportText] = useState("");
-  const [importErr, setImportErr] = useState("");
-  const s = state.settings;
-  const setS = (patch) => setState((st) => ({ ...st, settings: { ...st.settings, ...patch } }));
-  const json = JSON.stringify(state);
 
-  const download = () => {
-    try {
-      const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `taka-${today()}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      notify("Download isn't available here. Use Copy instead.");
-    }
-  };
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(json);
-      notify("Backup copied");
-    } catch {
-      setImportText(json);
-      notify("Couldn't copy. The backup is in the box below, select and copy it.");
-    }
-  };
-  const doImport = (text) => {
-    try {
-      const data = JSON.parse(text);
-      if (!data || !Array.isArray(data.expenses)) throw new Error();
-      setState({ ...defaultState(), ...data, onboarded: true });
-      notify("Backup restored");
-      onClose();
-    } catch {
-      setImportErr("That doesn't look like a Taka backup.");
-    }
-  };
-
-  return (
-    <Modal title="Settings" onClose={onClose}>
-      <div className="form">
-        <div className="grid-2">
-          <Field label="Currency" id="set-cur">
-            <select id="set-cur" value={s.currency} onChange={(e) => setS({ currency: e.target.value })}>
-              {CURRENCIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.symbol} {c.code}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Money you had when you started" id="set-start">
-            <MoneyInput id="set-start" symbol={makeFormatter(s.currency).symbol} value={s.startingBalance} onChange={(v) => setS({ startingBalance: v })} />
-          </Field>
-        </div>
-        <p className="muted small">Starting money counts toward “Spending money” on the home screen. Don't include savings.</p>
-        <Field label="Numbers" id="set-digits">
-          <div className="seg" role="radiogroup" id="set-digits">
-            {[
-              ["latin", "123"],
-              ["bangla", "১২৩"],
-            ].map(([v, l]) => (
-              <button key={v} type="button" role="radio" aria-checked={(s.digits || "latin") === v} className={(s.digits || "latin") === v ? "on" : ""} onClick={() => setS({ digits: v })}>
-                {l}
-              </button>
-            ))}
-          </div>
-        </Field>
-
-        <hr />
-        <h3 className="h3">Backup</h3>
-        <p className="muted small">Your data is stored only in this browser. Save a backup to move it to another phone or computer.</p>
-        <div className="btn-row">
-          <button className="btn" onClick={download}>
-            Download backup
-          </button>
-          <button className="btn" onClick={copy}>
-            Copy backup
-          </button>
-          <label className="btn">
-            Restore from file
-            <input
-              id="set-file"
-              type="file"
-              accept="application/json,.json"
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) file.text().then(doImport);
-              }}
-            />
-          </label>
-        </div>
-        <Field label="Or paste a backup" id="set-paste">
-          <textarea id="set-paste" rows={3} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder='{"version":1,…}' />
-        </Field>
-        {importErr && <p className="field-error">{importErr}</p>}
-        {importText && (
-          <button className="btn" onClick={() => doImport(importText)}>
-            Restore pasted backup
-          </button>
-        )}
-
-        <hr />
-        <h3 className="h3">Start over</h3>
-        <div className="btn-row">
-          <button
-            className="btn"
-            onClick={() => {
-              setState(sampleState());
-              onClose();
-            }}
-          >
-            Load sample data
-          </button>
-          {confirmReset ? (
-            <button
-              className="btn danger"
-              onClick={() => {
-                setState(defaultState());
-                onClose();
-              }}
-            >
-              Yes, erase everything
-            </button>
-          ) : (
-            <button className="btn" onClick={() => setConfirmReset(true)}>
-              Erase all data
-            </button>
-          )}
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-// ======================================================================
-// Onboarding
-// ======================================================================
-function Onboarding({ onDone }) {
-  const [currency, setCurrency] = useState("BDT");
-  const [pay, setPay] = useState("irregular");
-  const [fixed, setFixed] = useState("");
-  const [percent, setPercent] = useState(50);
-  const [start, setStart] = useState("");
-  const sym = makeFormatter(currency).symbol;
-
-  const finish = () => {
-    const s = defaultState();
-    s.onboarded = true;
-    s.settings.currency = currency;
-    s.settings.startingBalance = start;
-    s.settings.budget = { ...s.settings.budget, mode: pay === "monthly" ? "fixed" : "percent", fixedAmount: fixed || s.settings.budget.fixedAmount, percent };
-    onDone(s);
-  };
-
-  return (
-    <div className="onboard">
-      <div className="onboard-card">
-        <TakaDraw />
-        <Brand />
-        <h1 className="display">
-          Every <span className="taka-inline">৳</span> has a story. Write it in one line.
-        </h1>
-        <p className="muted">Type what you spend in one box. Add income whenever it comes in. Your budget keeps up.</p>
-
-        <div className="form">
-          <Field label="Currency" id="ob-cur">
-            <select id="ob-cur" value={currency} onChange={(e) => setCurrency(e.target.value)}>
-              {CURRENCIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.symbol} {c.code}
-                </option>
-              ))}
-            </select>
-          </Field>
-
-          <div className="field">
-            <span className="field-label">How do you get paid?</span>
-            <div className="mode-pick" role="radiogroup" aria-label="How do you get paid">
-              <button role="radio" aria-checked={pay === "monthly"} className={`mode ${pay === "monthly" ? "on" : ""}`} onClick={() => setPay("monthly")}>
-                <strong>A salary every month</strong>
-                <span>I'll set one budget amount.</span>
-              </button>
-              <button role="radio" aria-checked={pay === "irregular"} className={`mode ${pay === "irregular" ? "on" : ""}`} onClick={() => setPay("irregular")}>
-                <strong>At different times</strong>
-                <span>Freelance, business, gigs. My budget grows with each payment.</span>
-              </button>
-            </div>
-          </div>
-
-          {pay === "monthly" ? (
-            <Field label="Monthly budget" id="ob-fixed">
-              <MoneyInput id="ob-fixed" symbol={sym} value={fixed} onChange={setFixed} placeholder="30000" />
-            </Field>
-          ) : (
-            <Field label={`Share of each payment to use as budget: ${percent}%`} id="ob-pct">
-              <input id="ob-pct" type="range" min="5" max="100" step="5" value={percent} onChange={(e) => setPercent(Number(e.target.value))} />
-            </Field>
-          )}
-
-          <Field label="How much money do you have right now? (not savings)" id="ob-start">
-            <MoneyInput id="ob-start" symbol={sym} value={start} onChange={setStart} />
-          </Field>
-
-          <button className="btn primary big-btn" onClick={finish}>
-            Start tracking
-          </button>
-          <button className="link-btn center" onClick={() => onDone(sampleState())}>
-            Or look around with sample data first
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
